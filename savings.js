@@ -199,4 +199,78 @@ async function removeTarget(id, { moveToId = null, userId = null, dryRun = false
   });
 }
 
-module.exports = { listTargets, createTarget, updateTarget, setAmount, removeTarget, NAME_MAX };
+// "Use savings": part or all of a posted charge is covered by one target.
+// targetId null, or amountCents 0, takes the savings off the charge again.
+async function useForCharge(transactionId, { targetId = null, amountCents = 0, userId = null, dryRun = false } = {}) {
+  if (!Number.isInteger(transactionId) || transactionId <= 0) {
+    throw httpError(404, 'That charge does not exist');
+  }
+  if (targetId !== null) checkId(targetId);
+  if (!Number.isInteger(amountCents) || amountCents < 0) {
+    throw httpError(400, 'The amount must be $0 or more');
+  }
+
+  return inTransaction(dryRun, async (client) => {
+    // Holds the charge, so two changes to it cannot cross.
+    const { rows: txns } = await client.query(
+      'SELECT id, amount_cents, pending, excluded, removed_at FROM transactions WHERE id = $1 FOR UPDATE',
+      [transactionId]
+    );
+    const txn = txns[0];
+    if (!txn || txn.removed_at || txn.excluded) throw httpError(404, 'That charge does not exist');
+
+    const { rows: oldRows } = await client.query(
+      "SELECT id, target_id, amount_cents FROM savings_lines WHERE transaction_id = $1 AND kind = 'charge'",
+      [transactionId]
+    );
+    const old = oldRows[0] || null;
+
+    // Taking the savings off.
+    if (targetId === null || amountCents === 0) {
+      if (old) await client.query('DELETE FROM savings_lines WHERE id = $1', [old.id]);
+      return { transactionId, targetId: null, amountCents: 0 };
+    }
+
+    if (txn.pending) throw httpError(400, 'Savings can be used once the charge has posted');
+    if (txn.amount_cents <= 0) throw httpError(400, 'Savings can only be used for a charge');
+    if (amountCents > txn.amount_cents) throw httpError(400, 'That is more than the charge');
+
+    await lockTarget(client, targetId);
+    const target = await readTarget(client, targetId);
+    // What this charge already took from the same target is available again.
+    const alreadyHere = old && old.target_id === targetId ? -old.amount_cents : 0;
+    if (amountCents > target.saved_cents + alreadyHere) {
+      throw httpError(400, `That is more than ${target.name} savings holds`);
+    }
+
+    if (old) await client.query('DELETE FROM savings_lines WHERE id = $1', [old.id]);
+    await client.query(
+      `INSERT INTO savings_lines (target_id, amount_cents, kind, user_id, transaction_id)
+       VALUES ($1, $2, 'charge', $3, $4)`,
+      [targetId, -amountCents, Number.isInteger(userId) ? userId : null, transactionId]
+    );
+
+    return { transactionId, targetId, amountCents, target: await readTarget(client, targetId) };
+  });
+}
+
+// "Used for": the charges a target covered, newest first.
+async function listUses(targetId) {
+  const { rows } = await pool.query(
+    `SELECT l.id, l.transaction_id,
+            -l.amount_cents AS used_cents,
+            to_char(t.date, 'YYYY-MM-DD') AS date,
+            COALESCE(t.merchant_name, t.raw_description, 'Unknown') AS merchant
+     FROM savings_lines l
+     JOIN transactions t ON t.id = l.transaction_id
+     WHERE l.target_id = $1 AND l.kind = 'charge'
+     ORDER BY t.date DESC, l.id DESC`,
+    [checkId(targetId)]
+  );
+  return { uses: rows };
+}
+
+module.exports = {
+  listTargets, createTarget, updateTarget, setAmount, removeTarget,
+  useForCharge, listUses, NAME_MAX,
+};

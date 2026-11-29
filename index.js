@@ -385,7 +385,16 @@ app.post('/api/savings/targets/:id/amount',
 app.post('/api/savings/targets/:id/remove',
   savingsRoute('POST /api/savings/targets/:id/remove', (req) => savings.removeTarget(targetId(req), req.body || {})));
 
-// Health check with uptime
+// Use savings for a charge, or take it off again
+app.post('/api/transactions/:id/savings',
+  savingsRoute('POST /api/transactions/:id/savings',
+    (req) => savings.useForCharge(Number(req.params.id), req.body || {})));
+
+// What a target was used for
+app.get('/api/savings/targets/:id/uses',
+  savingsRoute('GET /api/savings/targets/:id/uses', (req) => savings.listUses(targetId(req))));
+
+  // Health check with uptime
 const startTime = Date.now();
 
 app.get('/api/health', (req, res) => {

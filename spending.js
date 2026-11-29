@@ -1,6 +1,8 @@
 // spending.js
 // This month's spending, read from the transactions table.
 // Used by the budget, summary, and transaction-list routes so they always agree.
+//
+// Part of a charge covered by savings does not count as spending.
 
 const pool = require('./db');
 
@@ -19,7 +21,8 @@ async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE) {
   const { rows } = await pool.query(
     `${MONTH_CTE}
      SELECT b.id, b.category, b.budget, b.is_system, b.icon,
-            COALESCE(SUM(t.amount_cents), 0)::int AS spent_cents
+            -- A savings line is negative, so adding it takes off what savings covered.
+            COALESCE(SUM(t.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS spent_cents
      FROM budgets b
      CROSS JOIN month m
      LEFT JOIN transactions t
@@ -28,6 +31,9 @@ async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE) {
       AND t.removed_at IS NULL        -- retracted charges don't count
       AND t.date >= m.start_date
       AND t.date <  m.end_date
+     LEFT JOIN savings_lines l
+       ON l.transaction_id = t.id
+      AND l.kind = 'charge'
      GROUP BY b.id
      ORDER BY b.is_system, b.sort_order, b.id`,
     [timeZone]
@@ -48,15 +54,21 @@ async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE) {
             t.amount_cents,
             t.pending,
             t.category_source,
-            t.provider_category AS kind,            
+            t.provider_category AS kind,
             t.split_user_id,          -- null = Shared
             u.name AS split_name,     -- null = Shared
             a.name AS card_name,
-            a.mask AS card_mask
+            a.mask AS card_mask,
+            -- What savings covered, and from which target. 0 and null when none.
+            COALESCE(-l.amount_cents, 0)::int AS savings_cents,
+            l.target_id AS savings_target_id,
+            st.name AS savings_target_name
      FROM transactions t
      CROSS JOIN month m
      JOIN accounts a ON a.id = t.account_id
      LEFT JOIN users u ON u.id = t.split_user_id
+     LEFT JOIN savings_lines l ON l.transaction_id = t.id AND l.kind = 'charge'
+     LEFT JOIN savings_targets st ON st.id = l.target_id
      WHERE t.category_id = $2
        AND t.excluded = false
        AND t.removed_at IS NULL
