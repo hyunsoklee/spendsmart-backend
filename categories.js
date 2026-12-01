@@ -202,8 +202,8 @@ async function createCategory(input, timeZone = homeTimeZone()) {
          FROM transactions_dated
          WHERE category_source = 'auto'
            AND removed_at IS NULL
-           AND happened_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
-           AND happened_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
+           AND counted_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
+           AND counted_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
            AND provider_category = ANY($2::text[])`,
         [timeZone, chosen.map((k) => k.kind)]
       );
@@ -368,8 +368,8 @@ async function previewRemoveCategory(id, timeZone = homeTimeZone()) {
      FROM transactions_dated
      WHERE category_id = $1
        AND removed_at IS NULL
-       AND happened_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
-       AND happened_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date`,
+       AND counted_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
+       AND counted_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date`,
     [id, timeZone]
   );
 
@@ -575,8 +575,8 @@ async function refileThisMonth(client, rules, kindCodes, timeZone) {
      FROM transactions_dated
      WHERE category_source = 'auto'
        AND removed_at IS NULL
-       AND happened_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
-       AND happened_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
+       AND counted_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
+       AND counted_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
        AND provider_category = ANY($2::text[])`,
     [timeZone, kindCodes]
   );

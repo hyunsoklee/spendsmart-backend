@@ -100,8 +100,8 @@ async function getBudgetsWithSpent(timeZone = homeTimeZone(), monthsBack = 0) {
      CROSS JOIN month m
      LEFT JOIN charges c
        ON c.category_id = b.id
-      AND c.happened_on >= m.start_date
-      AND c.happened_on <  m.end_date
+      AND c.counted_on >= m.start_date
+      AND c.counted_on <  m.end_date
      LEFT JOIN savings_lines l
        ON l.transaction_id = c.id
       AND l.kind = 'charge'
@@ -142,8 +142,8 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
      LEFT JOIN savings_lines l ON l.transaction_id = t.id AND l.kind = 'charge'
      LEFT JOIN savings_targets st ON st.id = l.target_id
      WHERE t.category_id = $3
-       AND t.happened_on >= m.start_date
-       AND t.happened_on <  m.end_date
+       AND t.counted_on >= m.start_date
+       AND t.counted_on <  m.end_date
      ORDER BY t.happened_on DESC, t.id DESC`,
     [timeZone, monthsBack, budgetId]
   );

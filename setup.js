@@ -45,8 +45,8 @@ async function getSetup(timeZone = homeTimeZone()) {
          ON t.category_id = b.id
         AND t.excluded = false          -- card payments and transfers do not count
         AND t.removed_at IS NULL        -- retracted charges do not count
-        AND t.happened_on >= m.start_date
-        AND t.happened_on <  m.end_date
+        AND t.counted_on >= m.start_date
+        AND t.counted_on <  m.end_date
        GROUP BY b.id, m.start_date
        ORDER BY b.is_system, b.sort_order, b.id`,
       [timeZone]

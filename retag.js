@@ -120,8 +120,8 @@ async function retagTransaction(txnId, budgetId, options = {}) {
        WHERE category_source = 'auto'
          AND removed_at IS NULL
          AND id <> $1
-         AND happened_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
-         AND happened_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
+         AND counted_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
+         AND counted_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
          AND ${merchantFilter}`,
       [txnId, timeZone, ruleKey]
     );
