@@ -14,6 +14,18 @@ app.use('/api', require('./apiKey'));
 // Connect to PostgreSQL
 const pool = require('./db');
 const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths, monthGuard } = require('./spending');
+const monthClose = require('./monthclose');
+
+// Before the screens that show savings or months are read, close any month
+// whose time has come. A failure is logged and the screen still loads.
+async function closeFirst(req, res, next) {
+  try {
+    await monthClose.closeDueMonths();
+  } catch (err) {
+    console.error('Closing months failed:', err);
+  }
+  next();
+}
 const { retagTransaction } = require('./retag');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
@@ -100,7 +112,7 @@ app.get('/api/summary', async (req, res) => {
 });
 
 // Route 3s: The Savings card: what this month, and last month while it is closing, add so far.
-app.get('/api/savings/months', async (req, res) => {
+app.get('/api/savings/months', closeFirst, async (req, res) => {
   try {
     res.json(await getSavingsMonths());
   } catch (error) {
@@ -110,7 +122,7 @@ app.get('/api/savings/months', async (req, res) => {
 });
 
 // Route 3a: Which months home can show: this month, and last month once it has budgets.
-app.get('/api/months', async (req, res) => {
+app.get('/api/months', closeFirst, async (req, res) => {
   try {
     res.json(await getMonths());
   } catch (error) {
@@ -396,7 +408,7 @@ function savingsRoute(label, work) {
 
 const targetId = (req) => Number(req.params.id);
 
-app.get('/api/savings/targets',
+app.get('/api/savings/targets', closeFirst,
   savingsRoute('GET /api/savings/targets', () => savings.listTargets()));
 
 app.post('/api/savings/targets',
@@ -420,6 +432,17 @@ app.post('/api/transactions/:id/savings',
 app.post('/api/savings/move',
   savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(req.body || {})));
 
+// Month end: the sheet for this person, choosing targets for the rest of an
+// overspend, Done, and marking the sheet seen.
+app.get('/api/close/sheet', closeFirst,
+  savingsRoute('GET /api/close/sheet', (req) => monthClose.getSheet(req.query.userId)));
+app.post('/api/close/:month/choose',
+  savingsRoute('POST /api/close/:month/choose', (req) => monthClose.chooseTargets(req.params.month, req.body || {})));
+app.post('/api/close/:month/confirm',
+  savingsRoute('POST /api/close/:month/confirm', (req) => monthClose.confirmClose(req.params.month, req.body || {})));
+app.post('/api/close/:month/seen',
+  savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, req.body || {})));
+
 // What a target was used for
 app.get('/api/savings/targets/:id/uses',
   savingsRoute('GET /api/savings/targets/:id/uses', (req) => savings.listUses(targetId(req))));
@@ -440,6 +463,12 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString()
   });
 });
+
+// Close any month whose time has come: now, and every hour.
+const closeNow = () =>
+  monthClose.closeDueMonths().catch((err) => console.error('Closing months failed:', err));
+closeNow();
+setInterval(closeNow, 60 * 60 * 1000);
 
 // Start server
 app.listen(PORT, '0.0.0.0', () => {
