@@ -138,7 +138,48 @@ async function getMonths(timeZone = DEFAULT_TIME_ZONE) {
   };
 }
 
+// What one month adds to savings so far, in whole dollars.
+// planned: planned savings, less any overspend (never below 0).
+// bonus:   what remains of the month's budgets (never below 0).
+async function monthSavings(timeZone, monthsBack) {
+  const budgets = await getBudgetsWithSpent(timeZone, monthsBack);
+  const budgetCents = budgets.reduce((sum, b) => sum + b.budget * 100, 0);
+  const spentCents = budgets.reduce((sum, b) => sum + b.spent_cents, 0);
+  const { rows } =
+    monthsBack === 0
+      ? await pool.query('SELECT planned_savings AS planned FROM household_settings WHERE id = 1')
+      : await pool.query(
+          `SELECT planned_savings_for_month(
+             (date_trunc('month', now() AT TIME ZONE $1::text) - interval '1 month')::date) AS planned`,
+          [timeZone]
+        );
+  const plannedCents = (rows[0] && rows[0].planned ? rows[0].planned : 0) * 100;
+  const leftCents = budgetCents - spentCents;
+  const planned = Math.round(Math.max(plannedCents + Math.min(leftCents, 0), 0) / 100);
+  const bonus = Math.round(Math.max(leftCents, 0) / 100);
+  return { planned, bonus, total: planned + bonus, over: leftCents < 0 };
+}
+
+// The Savings card: this month so far, and last month while it is closing.
+async function getSavingsMonths(timeZone = DEFAULT_TIME_ZONE) {
+  const { rows } = await pool.query(
+    `SELECT to_char(date_trunc('month', now() AT TIME ZONE $1::text), 'FMMonth') AS this_name,
+            to_char(date_trunc('month', now() AT TIME ZONE $1::text) - interval '1 month', 'FMMonth') AS last_name,
+            to_char(date_trunc('month', now() AT TIME ZONE $1::text) + interval '2 days', 'FMMonth FMDD') AS closes_on`,
+    [timeZone]
+  );
+  const names = rows[0];
+  const months = await getMonths(timeZone);
+  const current = { name: names.this_name, ...(await monthSavings(timeZone, 0)) };
+  const closing =
+    months.last && months.last.closes
+      ? { name: names.last_name, closesOn: names.closes_on, ...(await monthSavings(timeZone, 1)) }
+      : null;
+  return { current, closing };
+}
+
 module.exports = {
+  getSavingsMonths,
   getBudgetsWithSpent,
   getCategoryTransactions,
   getMonths,

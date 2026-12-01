@@ -13,7 +13,7 @@ app.use('/api', require('./apiKey'));
 
 // Connect to PostgreSQL
 const pool = require('./db');
-const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom } = require('./spending');
+const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths } = require('./spending');
 const { retagTransaction } = require('./retag');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
@@ -95,6 +95,16 @@ app.get('/api/summary', async (req, res) => {
     });
   } catch (error) {
     console.error('GET /api/summary failed:', error);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Route 3s: The Savings card: what this month, and last month while it is closing, add so far.
+app.get('/api/savings/months', async (req, res) => {
+  try {
+    res.json(await getSavingsMonths());
+  } catch (error) {
+    console.error('GET /api/savings/months failed:', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
