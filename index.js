@@ -15,6 +15,7 @@ app.use('/api', require('./apiKey'));
 const pool = require('./db');
 const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths, monthGuard } = require('./spending');
 const monthClose = require('./monthclose');
+const tiers = require('./tier');
 
 // Before the screens that show savings or months are read, close any month
 // whose time has come. A failure is logged and the screen still loads.
@@ -442,6 +443,9 @@ app.post('/api/close/:month/confirm',
   savingsRoute('POST /api/close/:month/confirm', (req) => monthClose.confirmClose(req.params.month, req.body || {})));
 app.post('/api/close/:month/seen',
   savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, req.body || {})));
+
+// The tier: step 0 to 6, and months on track to the next step.
+app.get('/api/tier', closeFirst, savingsRoute('GET /api/tier', () => tiers.getTier()));
 
 // What a target was used for
 app.get('/api/savings/targets/:id/uses',
