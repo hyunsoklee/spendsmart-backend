@@ -1,11 +1,15 @@
 // spending.js
-// This month's spending, read from the transactions table.
+// A month's spending, read from the transactions table.
 // Used by the budget, summary, and transaction-list routes so they always agree.
 //
 // Part of a charge covered by savings does not count as spending.
 //
 // A charge belongs to the month it happened (happened_on, defined once in the
 // transactions_dated view, migration 010), not the month it posted.
+//
+// Two months can be viewed: this month (monthsBack 0) and last month
+// (monthsBack 1). Last month is judged against its own copy of the budgets
+// (month_budgets, migration 011), not today's.
 
 const pool = require('./db');
 
@@ -13,13 +17,22 @@ const pool = require('./db');
 // Default for now; later this comes from a household setting.
 const DEFAULT_TIME_ZONE = 'America/New_York';
 
-// Shared definitions, $1 is the timezone.
-// month:   this month's first day, and the next month's first day.
+// Which month a request asks for: 0 = this month, 1 = last month.
+// Returns null for anything else, so a route can refuse it.
+function monthsBackFrom(value) {
+  if (value === undefined || value === 'current') return 0;
+  if (value === 'last') return 1;
+  return null;
+}
+
+// Shared definitions. $1 is the timezone, $2 is monthsBack.
+// month:   the chosen month's first day, and the next month's first day.
 // charges: every charge that counts, with the day it happened.
 const MONTH_CTE = `
   WITH month AS (
-    SELECT date_trunc('month', now() AT TIME ZONE $1::text)::date AS start_date,
-           (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date AS end_date
+    SELECT s.start_date, (s.start_date + interval '1 month')::date AS end_date
+    FROM (SELECT (date_trunc('month', now() AT TIME ZONE $1::text)
+                  - make_interval(months => $2::int))::date AS start_date) s
   ),
   charges AS (
     SELECT *
@@ -28,13 +41,23 @@ const MONTH_CTE = `
       AND removed_at IS NULL          -- retracted charges don't count
   )`;
 
-async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE) {
+async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE, monthsBack = 0) {
   const { rows } = await pool.query(
-    `${MONTH_CTE}
+    `${MONTH_CTE},
+     -- This month: the budgets as they are now. Last month: its own copy.
+     plan AS (
+       SELECT id, category, budget, is_system, icon, sort_order
+       FROM budgets
+       WHERE $2::int = 0
+       UNION ALL
+       SELECT f.budget_id, f.category, f.budget, f.is_system, f.icon, f.sort_order
+       FROM month m CROSS JOIN LATERAL budgets_for_month(m.start_date) f
+       WHERE $2::int <> 0
+     )
      SELECT b.id, b.category, b.budget, b.is_system, b.icon,
             -- A savings line is negative, so adding it takes off what savings covered.
             COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS spent_cents
-     FROM budgets b
+     FROM plan b
      CROSS JOIN month m
      LEFT JOIN charges c
        ON c.category_id = b.id
@@ -43,9 +66,9 @@ async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE) {
      LEFT JOIN savings_lines l
        ON l.transaction_id = c.id
       AND l.kind = 'charge'
-     GROUP BY b.id
+     GROUP BY b.id, b.category, b.budget, b.is_system, b.icon, b.sort_order
      ORDER BY b.is_system, b.sort_order, b.id`,
-    [timeZone]
+    [timeZone, monthsBack]
   );
 
   // spent: whole dollars, the shape the app already expects.
@@ -53,9 +76,9 @@ async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE) {
   return rows.map((r) => ({ ...r, spent: Math.round(r.spent_cents / 100) }));
 }
 
-// This month's charges in one budget category, newest first.
+// A month's charges in one budget category, newest first.
 // date is the day the charge happened, so it always matches the month shown.
-async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE) {
+async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE, monthsBack = 0) {
   const { rows } = await pool.query(
     `${MONTH_CTE}
      SELECT t.id,
@@ -79,13 +102,46 @@ async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE) {
      LEFT JOIN users u ON u.id = t.split_user_id
      LEFT JOIN savings_lines l ON l.transaction_id = t.id AND l.kind = 'charge'
      LEFT JOIN savings_targets st ON st.id = l.target_id
-     WHERE t.category_id = $2
+     WHERE t.category_id = $3
        AND t.happened_on >= m.start_date
        AND t.happened_on <  m.end_date
      ORDER BY t.happened_on DESC, t.id DESC`,
-    [timeZone, budgetId]
+    [timeZone, monthsBack, budgetId]
   );
   return rows;
 }
 
-module.exports = { getBudgetsWithSpent, getCategoryTransactions, DEFAULT_TIME_ZONE };
+// Which months home can show, with the names to display.
+// Last month is offered only once it has a copy of its budgets.
+// closes: shown from the 1st to the 3rd, while last month is still closing.
+async function getMonths(timeZone = DEFAULT_TIME_ZONE) {
+  const { rows } = await pool.query(
+    `WITH m AS (
+       SELECT date_trunc('month', now() AT TIME ZONE $1::text)::date AS this_start,
+              (date_trunc('month', now() AT TIME ZONE $1::text) - interval '1 month')::date AS last_start,
+              EXTRACT(DAY FROM now() AT TIME ZONE $1::text)::int AS today
+     )
+     SELECT to_char(this_start, 'FMMonth YYYY') AS this_label,
+            to_char(last_start, 'FMMonth YYYY') AS last_label,
+            to_char(this_start + 2, 'Mon FMDD') AS closes_label,
+            today <= 3 AS closing,
+            EXISTS (SELECT 1 FROM month_budgets WHERE month <= m.last_start) AS last_available
+     FROM m`,
+    [timeZone]
+  );
+  const r = rows[0];
+  return {
+    current: { key: 'current', label: r.this_label },
+    last: r.last_available
+      ? { key: 'last', label: r.last_label, closes: r.closing ? r.closes_label : null }
+      : null,
+  };
+}
+
+module.exports = {
+  getBudgetsWithSpent,
+  getCategoryTransactions,
+  getMonths,
+  monthsBackFrom,
+  DEFAULT_TIME_ZONE,
+};

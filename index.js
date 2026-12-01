@@ -13,7 +13,7 @@ app.use('/api', require('./apiKey'));
 
 // Connect to PostgreSQL
 const pool = require('./db');
-const { getBudgetsWithSpent, getCategoryTransactions } = require('./spending');
+const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom } = require('./spending');
 const { retagTransaction } = require('./retag');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
@@ -38,7 +38,9 @@ app.get('/', (req, res) => {
 // Route 2: Get budgets, with spent calculated from this month's transactions
 app.get('/api/budgets', async (req, res) => {
   try {
-    const budgets = await getBudgetsWithSpent();
+    const monthsBack = monthsBackFrom(req.query.month);
+    if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
+    const budgets = await getBudgetsWithSpent(undefined, monthsBack);
 
     // Add sticker tiers (mock data for now)
     const budgetsWithStickers = budgets.map((budget) => {
@@ -69,7 +71,9 @@ app.get('/api/budgets', async (req, res) => {
 // Route 3: Get spending summary, from the same numbers as Route 2
 app.get('/api/summary', async (req, res) => {
   try {
-    const budgets = await getBudgetsWithSpent();
+    const monthsBack = monthsBackFrom(req.query.month);
+    if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
+    const budgets = await getBudgetsWithSpent(undefined, monthsBack);
 
     const totalBudget = budgets.reduce((sum, b) => sum + b.budget, 0);
     const totalSpentCents = budgets.reduce((sum, b) => sum + b.spent_cents, 0);
@@ -95,7 +99,17 @@ app.get('/api/summary', async (req, res) => {
   }
 });
 
-// Route 3b: This month's charges for one budget category, newest first
+// Route 3a: Which months home can show: this month, and last month once it has budgets.
+app.get('/api/months', async (req, res) => {
+  try {
+    res.json(await getMonths());
+  } catch (error) {
+    console.error('GET /api/months failed:', error);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Route 3b: A month's charges for one budget category, newest first (?month=last for last month)
 app.get('/api/budgets/:id/transactions', async (req, res) => {
   const budgetId = parseInt(req.params.id, 10);
   if (Number.isNaN(budgetId)) {
@@ -103,7 +117,9 @@ app.get('/api/budgets/:id/transactions', async (req, res) => {
   }
 
   try {
-    const transactions = await getCategoryTransactions(budgetId);
+    const monthsBack = monthsBackFrom(req.query.month);
+    if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
+    const transactions = await getCategoryTransactions(budgetId, undefined, monthsBack);
     res.json(transactions);
   } catch (error) {
     console.error('GET /api/budgets/:id/transactions failed:', error);
