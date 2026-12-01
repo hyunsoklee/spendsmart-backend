@@ -199,11 +199,11 @@ async function createCategory(input, timeZone = DEFAULT_TIME_ZONE) {
       const { rows } = await client.query(
         `SELECT id, merchant_entity_id, merchant_name, provider_category,
                 provider_category_primary, category_id, excluded
-         FROM transactions
+         FROM transactions_dated
          WHERE category_source = 'auto'
            AND removed_at IS NULL
-           AND date >= date_trunc('month', now() AT TIME ZONE $1::text)::date
-           AND date <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
+           AND happened_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
+           AND happened_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
            AND provider_category = ANY($2::text[])`,
         [timeZone, chosen.map((k) => k.kind)]
       );
@@ -365,11 +365,11 @@ async function previewRemoveCategory(id, timeZone = DEFAULT_TIME_ZONE) {
   const { rows } = await pool.query(
     `SELECT merchant_entity_id, merchant_name, provider_category,
             provider_category_primary, amount_cents, category_source
-     FROM transactions
+     FROM transactions_dated
      WHERE category_id = $1
        AND removed_at IS NULL
-       AND date >= date_trunc('month', now() AT TIME ZONE $2::text)::date
-       AND date <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date`,
+       AND happened_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
+       AND happened_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date`,
     [id, timeZone]
   );
 
@@ -572,11 +572,11 @@ async function refileThisMonth(client, rules, kindCodes, timeZone) {
   const { rows } = await client.query(
     `SELECT id, merchant_entity_id, merchant_name, provider_category,
             provider_category_primary, category_id, excluded
-     FROM transactions
+     FROM transactions_dated
      WHERE category_source = 'auto'
        AND removed_at IS NULL
-       AND date >= date_trunc('month', now() AT TIME ZONE $1::text)::date
-       AND date <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
+       AND happened_on >= date_trunc('month', now() AT TIME ZONE $1::text)::date
+       AND happened_on <  (date_trunc('month', now() AT TIME ZONE $1::text) + interval '1 month')::date
        AND provider_category = ANY($2::text[])`,
     [timeZone, kindCodes]
   );

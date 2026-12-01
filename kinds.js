@@ -87,14 +87,14 @@ async function listKinds(timeZone = DEFAULT_TIME_ZONE, options = {}) {
        )
        SELECT t.merchant_entity_id, t.merchant_name, t.provider_category,
               t.provider_category_primary, t.amount_cents,
-              (t.date >= b.this_start) AS this_month
-       FROM transactions t
+              (t.happened_on >= b.this_start) AS this_month
+       FROM transactions_dated t
        CROSS JOIN bounds b
        WHERE t.category_source = 'auto'
          AND t.removed_at IS NULL
          AND t.provider_category IS NOT NULL
-         AND t.date >= b.last_start
-         AND t.date <  b.this_end`,
+         AND t.happened_on >= b.last_start
+         AND t.happened_on <  b.this_end`,
       [timeZone]
     ),
     pool.query('SELECT id, category, icon, is_system FROM budgets'),

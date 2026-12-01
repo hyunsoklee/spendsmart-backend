@@ -116,12 +116,12 @@ async function retagTransaction(txnId, budgetId, options = {}) {
     const othersRes = await client.query(
       `SELECT id, merchant_entity_id, merchant_name, provider_category,
               provider_category_primary, category_id, excluded
-       FROM transactions
+       FROM transactions_dated
        WHERE category_source = 'auto'
          AND removed_at IS NULL
          AND id <> $1
-         AND date >= date_trunc('month', now() AT TIME ZONE $2::text)::date
-         AND date <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
+         AND happened_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
+         AND happened_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
          AND ${merchantFilter}`,
       [txnId, timeZone, ruleKey]
     );

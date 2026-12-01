@@ -41,12 +41,12 @@ async function getSetup(timeZone = DEFAULT_TIME_ZONE) {
               COALESCE(SUM(t.amount_cents), 0)::int AS last_month_cents
        FROM budgets b
        CROSS JOIN month m
-       LEFT JOIN transactions t
+       LEFT JOIN transactions_dated t
          ON t.category_id = b.id
         AND t.excluded = false          -- card payments and transfers do not count
         AND t.removed_at IS NULL        -- retracted charges do not count
-        AND t.date >= m.start_date
-        AND t.date <  m.end_date
+        AND t.happened_on >= m.start_date
+        AND t.happened_on <  m.end_date
        GROUP BY b.id, m.start_date
        ORDER BY b.is_system, b.sort_order, b.id`,
       [timeZone]
