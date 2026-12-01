@@ -13,7 +13,7 @@ app.use('/api', require('./apiKey'));
 
 // Connect to PostgreSQL
 const pool = require('./db');
-const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths } = require('./spending');
+const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths, monthGuard } = require('./spending');
 const { retagTransaction } = require('./retag');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
@@ -222,7 +222,7 @@ app.post('/api/setup', async (req, res) => {
 });
 
 // Route 4: Update budget IN DATABASE
-app.post('/api/budgets/update', async (req, res) => {
+app.post('/api/budgets/update', monthGuard, async (req, res) => {
   const id = Number((req.body || {}).id);
   const newBudget = Math.round(Number((req.body || {}).newBudget));
 
@@ -317,7 +317,7 @@ app.post('/api/categories/suggest', async (req, res) => {
   }
 });
 
-app.post('/api/categories', async (req, res) => {
+app.post('/api/categories', monthGuard, async (req, res) => {
   try {
     res.json(await createCategory(req.body));
   } catch (err) {
@@ -335,7 +335,7 @@ app.post('/api/categories/:id', async (req, res) => {
   }
 });
 
-app.post('/api/categories/:id/remove', async (req, res) => {
+app.post('/api/categories/:id/remove', monthGuard, async (req, res) => {
   try {
     res.json(await removeCategory(Number(req.params.id), req.body));
   } catch (err) {

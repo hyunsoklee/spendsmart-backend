@@ -61,6 +61,25 @@ const MONTH_CTE = `
       AND removed_at IS NULL          -- retracted charges don't count
   )`;
 
+// The month as 'YYYY-MM', and its name, in the household's timezone.
+function currentMonthKey(timeZone = homeTimeZone()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit' }).format(new Date());
+}
+function currentMonthName(timeZone = homeTimeZone()) {
+  return new Intl.DateTimeFormat('en-US', { timeZone, month: 'long' }).format(new Date());
+}
+
+// A budget change says which month it was made for (body.month, 'YYYY-MM').
+// If that month has ended since, nothing is saved and the app is told which
+// month it is now. A change that names no month goes ahead as before.
+function monthGuard(req, res, next) {
+  const expected = (req.body || {}).month;
+  if (expected === undefined || expected === null) return next();
+  const now = currentMonthKey();
+  if (expected === now) return next();
+  return res.status(409).json({ error: 'month_changed', month: now, monthName: currentMonthName() });
+}
+
 async function getBudgetsWithSpent(timeZone = homeTimeZone(), monthsBack = 0) {
   const { rows } = await pool.query(
     `${MONTH_CTE},
@@ -151,7 +170,7 @@ async function getMonths(timeZone = homeTimeZone()) {
   );
   const r = rows[0];
   return {
-    current: { key: 'current', label: r.this_label },
+    current: { key: 'current', label: r.this_label, month: currentMonthKey(timeZone) },
     last: r.last_available
       ? { key: 'last', label: r.last_label, closes: r.closing ? r.closes_label : null }
       : null,
@@ -207,4 +226,5 @@ module.exports = {
   DEFAULT_TIME_ZONE,
   homeTimeZone,
   refreshHomeTimeZone,
+  monthGuard,
 };
