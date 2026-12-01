@@ -11,7 +11,7 @@
 
 const pool = require('./db');
 const { loadRules, categorize, normalizeMerchantName } = require('./sync/categorize');
-const { DEFAULT_TIME_ZONE } = require('./spending');
+const { homeTimeZone } = require('./spending');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -23,7 +23,7 @@ async function retagTransaction(txnId, budgetId, options = {}) {
   const {
     remember = true,
     restoreRuleBudgetId = null,
-    timeZone = DEFAULT_TIME_ZONE,
+    timeZone = homeTimeZone(),
   } = options;
 
   // Current saved rules. The merchant's entry is adjusted in memory below so

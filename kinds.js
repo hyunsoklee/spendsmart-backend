@@ -10,7 +10,7 @@
 
 const pool = require('./db');
 const { loadRules, categorize, normalizeMerchantName } = require('./sync/categorize');
-const { DEFAULT_TIME_ZONE } = require('./spending');
+const { homeTimeZone } = require('./spending');
 const { suggestedKindsFor } = require('./suggestions');
 
 // Readable names the automatic wording gets wrong.
@@ -71,7 +71,7 @@ function hasMerchantRule(row, rules) {
 //                    marked as suggested, and listed even with no charges
 //   include          kind codes to list even with no charges lately
 //   suggestIncluded  also mark the included codes as suggested
-async function listKinds(timeZone = DEFAULT_TIME_ZONE, options = {}) {
+async function listKinds(timeZone = homeTimeZone(), options = {}) {
   const { name = '', include = [], suggestIncluded = false } = options;
 
   const rules = await loadRules();

@@ -4,7 +4,7 @@
 // those two numbers stay on the phone and are never sent to this server.
 
 const pool = require('./db');
-const { DEFAULT_TIME_ZONE } = require('./spending');
+const { homeTimeZone } = require('./spending');
 
 const ROUND_TO = 50; // suggested budgets round up to the nearest $50
 const MAX_AMOUNT = 1000000; // sanity ceiling for any single amount, in dollars
@@ -28,7 +28,7 @@ function suggestBudget(lastMonthCents, currentBudget) {
 }
 
 // Everything the setup screens need, in one call.
-async function getSetup(timeZone = DEFAULT_TIME_ZONE) {
+async function getSetup(timeZone = homeTimeZone()) {
   const [settingsRes, budgetsRes] = await Promise.all([
     pool.query('SELECT planned_savings, setup_completed_at FROM household_settings WHERE id = 1'),
     pool.query(
@@ -76,7 +76,7 @@ async function getSetup(timeZone = DEFAULT_TIME_ZONE) {
 
 // Saves planned savings and every budget in the list together.
 // If anything is invalid, nothing is saved.
-async function saveSetup(input, timeZone = DEFAULT_TIME_ZONE) {
+async function saveSetup(input, timeZone = homeTimeZone()) {
   const { plannedSavings, budgets } = input || {};
 
   if (!isAmount(plannedSavings)) {

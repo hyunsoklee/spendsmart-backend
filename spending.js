@@ -13,9 +13,29 @@
 
 const pool = require('./db');
 
-// The household's home timezone decides when the month rolls over.
-// Default for now; later this comes from a household setting.
+// The household's home timezone decides when the month rolls over and when
+// a month closes. It lives in household_settings (migration 013). A copy is
+// kept here so every query can use it without waiting: read at start, every
+// 10 minutes, and whenever refreshHomeTimeZone() is called after a change.
 const DEFAULT_TIME_ZONE = 'America/New_York';
+let cachedTimeZone = DEFAULT_TIME_ZONE;
+
+function homeTimeZone() {
+  return cachedTimeZone;
+}
+
+async function refreshHomeTimeZone() {
+  try {
+    const { rows } = await pool.query('SELECT time_zone FROM household_settings WHERE id = 1');
+    if (rows[0] && rows[0].time_zone) cachedTimeZone = rows[0].time_zone;
+  } catch (err) {
+    console.error('Could not read the home timezone; keeping', cachedTimeZone);
+  }
+  return cachedTimeZone;
+}
+
+refreshHomeTimeZone();
+setInterval(refreshHomeTimeZone, 10 * 60 * 1000).unref();
 
 // Which month a request asks for: 0 = this month, 1 = last month.
 // Returns null for anything else, so a route can refuse it.
@@ -41,7 +61,7 @@ const MONTH_CTE = `
       AND removed_at IS NULL          -- retracted charges don't count
   )`;
 
-async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE, monthsBack = 0) {
+async function getBudgetsWithSpent(timeZone = homeTimeZone(), monthsBack = 0) {
   const { rows } = await pool.query(
     `${MONTH_CTE},
      -- This month: the budgets as they are now. Last month: its own copy.
@@ -78,7 +98,7 @@ async function getBudgetsWithSpent(timeZone = DEFAULT_TIME_ZONE, monthsBack = 0)
 
 // A month's charges in one budget category, newest first.
 // date is the day the charge happened, so it always matches the month shown.
-async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE, monthsBack = 0) {
+async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), monthsBack = 0) {
   const { rows } = await pool.query(
     `${MONTH_CTE}
      SELECT t.id,
@@ -114,7 +134,7 @@ async function getCategoryTransactions(budgetId, timeZone = DEFAULT_TIME_ZONE, m
 // Which months home can show, with the names to display.
 // Last month is offered only once it has a copy of its budgets.
 // closes: shown from the 1st to the 3rd, while last month is still closing.
-async function getMonths(timeZone = DEFAULT_TIME_ZONE) {
+async function getMonths(timeZone = homeTimeZone()) {
   const { rows } = await pool.query(
     `WITH m AS (
        SELECT date_trunc('month', now() AT TIME ZONE $1::text)::date AS this_start,
@@ -161,7 +181,7 @@ async function monthSavings(timeZone, monthsBack) {
 }
 
 // The Savings card: this month so far, and last month while it is closing.
-async function getSavingsMonths(timeZone = DEFAULT_TIME_ZONE) {
+async function getSavingsMonths(timeZone = homeTimeZone()) {
   const { rows } = await pool.query(
     `SELECT to_char(date_trunc('month', now() AT TIME ZONE $1::text), 'FMMonth') AS this_name,
             to_char(date_trunc('month', now() AT TIME ZONE $1::text) - interval '1 month', 'FMMonth') AS last_name,
@@ -185,4 +205,6 @@ module.exports = {
   getMonths,
   monthsBackFrom,
   DEFAULT_TIME_ZONE,
+  homeTimeZone,
+  refreshHomeTimeZone,
 };

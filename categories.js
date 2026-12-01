@@ -10,7 +10,7 @@
 
 const pool = require('./db');
 const { loadRules, categorize } = require('./sync/categorize');
-const { DEFAULT_TIME_ZONE } = require('./spending');
+const { homeTimeZone } = require('./spending');
 const { listKinds, labelForKind, groupOfKind } = require('./kinds');
 const { suggestBudget, isAmount } = require('./setup');
 
@@ -69,7 +69,7 @@ function defaultSourceId(chosen, otherId) {
 
 // The starting point for the budget step: what these kinds came to last
 // month, a suggested amount, and where the money would come from.
-async function suggestForKinds(kindCodes, timeZone = DEFAULT_TIME_ZONE) {
+async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
   const chosen = await pickKinds(kindCodes, timeZone);
   const { rows: budgets } = await pool.query(
     'SELECT id, category, icon, budget, is_system FROM budgets ORDER BY id'
@@ -107,7 +107,7 @@ async function suggestForKinds(kindCodes, timeZone = DEFAULT_TIME_ZONE) {
 //   takenFromId   the category the budget is taken from, or null for nowhere
 //   sourceBecomes what that category keeps (default: its budget minus the new one)
 //   dryRun        do everything, report it, then undo it all
-async function createCategory(input, timeZone = DEFAULT_TIME_ZONE) {
+async function createCategory(input, timeZone = homeTimeZone()) {
   const {
     name: rawName,
     icon,
@@ -329,7 +329,7 @@ function forgetCategory(rules, id) {
 // What removing a category would do, worked out without changing anything:
 // this month's charges by kind and where each would land, the kinds that
 // file here by rule even with no charges this month, and the budget.
-async function previewRemoveCategory(id, timeZone = DEFAULT_TIME_ZONE) {
+async function previewRemoveCategory(id, timeZone = homeTimeZone()) {
   if (!Number.isInteger(id)) throw httpError(400, 'Unknown category');
 
   const rules = await loadRules();
@@ -606,7 +606,7 @@ async function refileThisMonth(client, rules, kindCodes, timeZone) {
 
 // The kinds a category could hold: the ones that file there today and the
 // rest, each with where it would go if it did not belong here.
-async function listCategoryKinds(id, timeZone = DEFAULT_TIME_ZONE) {
+async function listCategoryKinds(id, timeZone = homeTimeZone()) {
   if (!Number.isInteger(id)) throw httpError(400, 'Unknown category');
 
   const [{ kinds }, rules, budgetsRes] = await Promise.all([
@@ -671,7 +671,7 @@ async function listCategoryKinds(id, timeZone = DEFAULT_TIME_ZONE) {
 //     when the broad group is this very category.
 // This month's automatically filed charges of the changed kinds are re-filed.
 // input: { kinds, dryRun }
-async function setCategoryKinds(id, input, timeZone = DEFAULT_TIME_ZONE) {
+async function setCategoryKinds(id, input, timeZone = homeTimeZone()) {
   const { kinds: wanted, dryRun = false } = input || {};
   const valid =
     Array.isArray(wanted) && wanted.length <= 200 && wanted.every((k) => typeof k === 'string');
