@@ -52,7 +52,7 @@ async function inTransaction(dryRun, work) {
 // Targets in use, each with what is set aside and the category it shows on.
 async function readTargets(db, where = '', params = []) {
   const { rows } = await db.query(
-    `SELECT t.id, t.name, t.goal_cents, t.budget_id,
+    `SELECT t.id, t.name, t.goal_cents, t.budget_id, t.is_flex, t.monthly_cents,
             b.category, b.icon,
             COALESCE(SUM(l.amount_cents), 0)::int AS saved_cents
      FROM savings_targets t
@@ -60,7 +60,7 @@ async function readTargets(db, where = '', params = []) {
      LEFT JOIN savings_lines l ON l.target_id = t.id
      WHERE t.removed_at IS NULL ${where}
      GROUP BY t.id, b.id
-     ORDER BY t.sort_order, t.id`,
+     ORDER BY t.is_flex, t.sort_order, t.id`, // Flex savings last
     params
   );
   return rows;
@@ -108,22 +108,34 @@ function addLine(client, targetId, amountCents, kind, userId) {
   );
 }
 
+// Flex savings is fixed: no new name, goal, category or monthly amount, and no removal.
+function notFlex(target, what) {
+  if (target.is_flex) throw httpError(400, `Flex savings cannot ${what}`);
+}
+
+// Each month: an optional amount; null means none.
+function checkMonthly(value) {
+  if (value === null) return null;
+  return checkCents(value, 'The amount each month');
+}
+
 async function listTargets() {
   return { targets: await readTargets(pool) };
 }
 
-async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, userId = null, dryRun = false } = {}) {
+async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, monthlyCents = null, userId = null, dryRun = false } = {}) {
   const cleaned = cleanName(name);
   checkCents(goalCents, 'The amount aimed for');
   checkCents(savedCents, 'The amount set aside');
+  checkMonthly(monthlyCents);
 
   return inTransaction(dryRun, async (client) => {
     await checkNameFree(client, cleaned);
     await checkBudget(client, budgetId);
 
     const { rows } = await client.query(
-      'INSERT INTO savings_targets (name, goal_cents, budget_id) VALUES ($1, $2, $3) RETURNING id',
-      [cleaned, goalCents, budgetId]
+      'INSERT INTO savings_targets (name, goal_cents, budget_id, monthly_cents) VALUES ($1, $2, $3, $4) RETURNING id',
+      [cleaned, goalCents, budgetId, monthlyCents]
     );
     const id = rows[0].id;
 
@@ -135,9 +147,10 @@ async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, 
 }
 
 // Changes only what is sent. budgetId: null takes the target off its category.
-async function updateTarget(id, { name, goalCents, budgetId, dryRun = false } = {}) {
+async function updateTarget(id, { name, goalCents, budgetId, monthlyCents, dryRun = false } = {}) {
   return inTransaction(dryRun, async (client) => {
     await lockTarget(client, id);
+    notFlex(await readTarget(client, id), 'be edited');
 
     if (name !== undefined) {
       const cleaned = cleanName(name);
@@ -151,6 +164,10 @@ async function updateTarget(id, { name, goalCents, budgetId, dryRun = false } = 
     if (budgetId !== undefined) {
       await checkBudget(client, budgetId);
       await client.query('UPDATE savings_targets SET budget_id = $1 WHERE id = $2', [budgetId, id]);
+    }
+    if (monthlyCents !== undefined) {
+      checkMonthly(monthlyCents);
+      await client.query('UPDATE savings_targets SET monthly_cents = $1 WHERE id = $2', [monthlyCents, id]);
     }
 
     return readTarget(client, id);
@@ -178,6 +195,7 @@ async function removeTarget(id, { moveToId = null, userId = null, dryRun = false
   return inTransaction(dryRun, async (client) => {
     await lockTarget(client, id);
     const target = await readTarget(client, id);
+    notFlex(target, 'be removed');
     let movedTo = null;
 
     if (target.saved_cents > 0) {
@@ -196,6 +214,27 @@ async function removeTarget(id, { moveToId = null, userId = null, dryRun = false
     await client.query('UPDATE savings_targets SET removed_at = now() WHERE id = $1', [id]);
 
     return { id: target.id, name: target.name, saved_cents: target.saved_cents, movedTo };
+  });
+}
+
+// "Move savings": from Flex or a target to another. Total saved does not change.
+async function moveSavings({ fromId, toId, amountCents, userId = null, dryRun = false } = {}) {
+  checkId(fromId);
+  checkId(toId);
+  if (fromId === toId) throw httpError(400, 'Choose a different place to move to');
+  checkCents(amountCents, 'The amount');
+  if (amountCents === 0) throw httpError(400, 'Enter an amount to move');
+
+  return inTransaction(dryRun, async (client) => {
+    // Locked in the same order every time, so two moves cannot wait on each other.
+    for (const id of [fromId, toId].sort((a, b) => a - b)) await lockTarget(client, id);
+    const from = await readTarget(client, fromId);
+    if (amountCents > from.saved_cents) {
+      throw httpError(400, `That is more than ${from.name} savings holds`);
+    }
+    await addLine(client, fromId, -amountCents, 'move', userId);
+    await addLine(client, toId, amountCents, 'move', userId);
+    return { from: await readTarget(client, fromId), to: await readTarget(client, toId) };
   });
 }
 
@@ -272,5 +311,5 @@ async function listUses(targetId) {
 
 module.exports = {
   listTargets, createTarget, updateTarget, setAmount, removeTarget,
-  useForCharge, listUses, NAME_MAX,
+  moveSavings, useForCharge, listUses, NAME_MAX,
 };

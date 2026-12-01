@@ -416,6 +416,10 @@ app.post('/api/transactions/:id/savings',
   savingsRoute('POST /api/transactions/:id/savings',
     (req) => savings.useForCharge(Number(req.params.id), req.body || {})));
 
+// Move savings between Flex and targets
+app.post('/api/savings/move',
+  savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(req.body || {})));
+
 // What a target was used for
 app.get('/api/savings/targets/:id/uses',
   savingsRoute('GET /api/savings/targets/:id/uses', (req) => savings.listUses(targetId(req))));
