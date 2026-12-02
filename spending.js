@@ -196,7 +196,13 @@ async function monthSavings(timeZone, monthsBack) {
   const leftCents = budgetCents - spentCents;
   const planned = Math.round(Math.max(plannedCents + Math.min(leftCents, 0), 0) / 100);
   const bonus = Math.round(Math.max(leftCents, 0) / 100);
-  return { planned, bonus, total: planned + bonus, over: leftCents < 0 };
+  return {
+    planned,
+    bonus,
+    total: planned + bonus,
+    over: leftCents < 0,
+    plannedSet: Math.round(plannedCents / 100), // as set, before any overspend
+  };
 }
 
 // The Savings card: this month so far, and last month while it is closing.

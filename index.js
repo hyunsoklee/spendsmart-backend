@@ -429,6 +429,25 @@ app.post('/api/transactions/:id/savings',
   savingsRoute('POST /api/transactions/:id/savings',
     (req) => savings.useForCharge(Number(req.params.id), req.body || {})));
 
+// Planned savings, changed from the Savings card. Applies to this month on;
+// past months keep theirs (month_plans). Refused if the month has changed.
+app.post('/api/savings/planned', monthGuard, async (req, res) => {
+  const value = Number((req.body || {}).plannedSavings);
+  if (!Number.isInteger(value) || value < 0 || value > 10000000) {
+    return res.status(400).json({ error: 'Planned savings must be whole dollars, $0 or more' });
+  }
+  try {
+    await pool.query(
+      'UPDATE household_settings SET planned_savings = $1, updated_at = now() WHERE id = 1',
+      [value]
+    );
+    res.json({ plannedSavings: value });
+  } catch (error) {
+    console.error('POST /api/savings/planned failed:', error.message);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
 // Move savings between Flex and targets
 app.post('/api/savings/move',
   savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(req.body || {})));
