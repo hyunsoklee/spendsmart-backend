@@ -244,6 +244,7 @@ async function getSheet(userId) {
   if (!Number.isInteger(uid) || uid <= 0) throw httpError(400, 'Who is asking?');
   const { rows } = await pool.query(
     `SELECT to_char(c.month, 'YYYY-MM-DD') AS month, to_char(c.month, 'FMMonth') AS name,
+            to_char(c.month + interval '1 month', 'FMMonth') AS next_name,
             c.budget_cents, c.spent_cents, c.planned_cents, c.saved_cents, c.over_cents,
             c.from_flex_cents, c.to_choose_cents, c.uncovered_cents,
             c.confirmed_at IS NOT NULL AS confirmed
@@ -268,7 +269,38 @@ async function getSheet(userId) {
   const holders = (await readPlaces(pool))
     .filter((p) => !p.is_flex && p.saved_cents > 0)
     .map((p) => ({ id: p.id, name: p.name, saved_cents: p.saved_cents }));
-  return { sheet: { ...sheet, lines, holders } };
+  // "For December, consider changing": categories noticeably off their
+  // budget in the closed month. Off by at least 10% and by at least 1% of the
+  // month's budgets, rounded up to the next $10, so the floor fits each
+  // household. Every one that qualifies, biggest gap first. Only categories
+  // still in use, since tapping one opens its budget for the new month.
+  const { rows: cats } = await pool.query(
+    `WITH plan AS (SELECT budget_id, category, icon, budget FROM budgets_for_month($1::date))
+     SELECT p.budget_id AS id, p.category, p.icon,
+            (p.budget * 100)::int AS budget_cents,
+            COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS spent_cents,
+            (b.id IS NOT NULL) AS in_use
+     FROM plan p
+     LEFT JOIN budgets b ON b.id = p.budget_id
+     LEFT JOIN transactions_dated c
+       ON c.category_id = p.budget_id AND c.excluded = false AND c.removed_at IS NULL
+      AND c.counted_on >= $1::date AND c.counted_on < ($1::date + interval '1 month')
+     LEFT JOIN savings_lines l ON l.transaction_id = c.id AND l.kind = 'charge'
+     GROUP BY p.budget_id, p.category, p.icon, p.budget, b.id`,
+    [sheet.month]
+  );
+  const totalBudget = cats.reduce((sum, c) => sum + c.budget_cents, 0);
+  const floorCents = Math.ceil((totalBudget * 0.01) / 1000) * 1000;
+  const categories = cats
+    .filter((c) => c.in_use && c.budget_cents > 0)
+    .filter((c) => {
+      const gap = Math.abs(c.spent_cents - c.budget_cents);
+      return gap >= 0.1 * c.budget_cents && gap >= floorCents;
+    })
+    .sort((a, b) => Math.abs(b.spent_cents - b.budget_cents) - Math.abs(a.spent_cents - a.budget_cents))
+    .map(({ id, category, icon, budget_cents, spent_cents }) => ({ id, category, icon, budget_cents, spent_cents }));
+
+  return { sheet: { ...sheet, lines, holders, categories } };
 }
 
 // The rest of an overspend, from the targets chosen on the sheet.
