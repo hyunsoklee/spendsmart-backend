@@ -55,26 +55,7 @@ app.get('/api/budgets', async (req, res) => {
     if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
     const budgets = await getBudgetsWithSpent(undefined, monthsBack);
 
-    // Add sticker tiers (mock data for now)
-    const budgetsWithStickers = budgets.map((budget) => {
-      const percentage = budget.budget > 0 ? (budget.spent / budget.budget) * 100 : 0;
-      let sticker = null;
-
-      // Sticker logic: 80-105% = on track gets a sticker
-      if (percentage >= 80 && percentage <= 105) {
-        // Mock different achievement levels
-        if (budget.category === 'dining') sticker = '💍'; // 9 months - Ruby
-        else if (budget.category === 'shopping') sticker = '💎'; // 6 months - Diamond
-        else if (budget.category === 'entertainment') sticker = '👑'; // 12 months - Crown
-        else if (budget.category === 'groceries') sticker = '🌟'; // 2 months - Silver
-        else if (budget.category === 'travel') sticker = '💫'; // 3 months - Gold
-        else sticker = '⭐️'; // 1 month - Bronze
-      }
-
-      return { ...budget, sticker };
-    });
-
-    res.json(budgetsWithStickers);
+    res.json(budgets);
   } catch (error) {
     console.error('GET /api/budgets failed:', error);
     res.status(500).json({ error: 'Database error' });
@@ -93,18 +74,11 @@ app.get('/api/summary', async (req, res) => {
     const totalSpent = Math.round(totalSpentCents / 100);
     const percentageUsed = totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : 0;
 
-    // Household sticker logic (80-105% = on track)
-    let householdSticker = null;
-    if (percentageUsed >= 80 && percentageUsed <= 105) {
-      householdSticker = '💫'; // Gold - 3 months household streak
-    }
-
     res.json({
       totalBudget,
       totalSpent,
       spendFree: totalBudget - totalSpent,
       percentageUsed,
-      householdSticker,
     });
   } catch (error) {
     console.error('GET /api/summary failed:', error);
@@ -254,31 +228,6 @@ app.post('/api/budgets/update', monthGuard, async (req, res) => {
     res.json({ success: true, id, newBudget });
   } catch (error) {
     console.error('POST /api/budgets/update failed:', error.message);
-    res.status(500).json({ error: 'Database error' });
-  }
-});
-
-// Route 5: Get credit cards
-app.get('/api/cards', async (req, res) => {
-  try {
-    // Mock data for now (will connect to Plaid later)
-    const cards = [
-      {
-        id: 1,
-        name: 'Chase Sapphire',
-        points: 45200,
-        type: 'points'
-      },
-      {
-        id: 2,
-        name: 'Amex Gold',
-        points: 38500,
-        type: 'points'
-      }
-    ];
-    
-    res.json(cards);
-  } catch (error) {
     res.status(500).json({ error: 'Database error' });
   }
 });
