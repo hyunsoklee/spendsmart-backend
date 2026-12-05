@@ -11,6 +11,7 @@
 
 const express = require('express');
 const auth = require('./auth');
+const household = require('./household');
 
 function send(label, work, { needsUser = true } = {}) {
   return async (req, res) => {
@@ -45,7 +46,12 @@ signedIn.post('/api/auth/signout', send('Sign out', (req) => auth.signOut(req.se
 
 signedIn.get('/api/me', send('Me', (req) => ({ user: req.user })));
 
-signedIn.get('/api/household', send('Household', () => auth.listHousehold()));
+signedIn.get('/api/household', send('Household', async () => ({
+  ...(await auth.listHousehold()),
+  timeZone: await household.getTimeZone(),
+})));
+
+signedIn.post('/api/household/time-zone', send('Time zone', (req, b) => household.setTimeZone(b.timeZone)));
 
 signedIn.post('/api/invites', send('Invite', (req, b) => auth.createInvite(req.user.id, { role: b.role })));
 
