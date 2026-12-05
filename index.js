@@ -11,6 +11,15 @@ app.use(express.json());
 // Only callers that send the shared key are answered (see apiKey.js).
 app.use('/api', require('./apiKey'));
 
+// Accounts (authRoutes.js). Creating an account, signing in and joining come
+// first, so an old key on the phone never blocks them. Then the phone's key
+// tells who is asking, and a view-only person cannot change anything.
+const authRoutes = require('./authRoutes');
+app.use(authRoutes.open);
+app.use('/api', require('./auth').identify);
+app.use('/api', authRoutes.viewersRead);
+app.use(authRoutes.signedIn);
+
 // Connect to PostgreSQL
 const pool = require('./db');
 const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths, monthGuard } = require('./spending');
@@ -345,6 +354,12 @@ app.post('/api/categories/:id/kinds', async (req, res) => {
 // Savings targets
 const savings = require('./savings');
 
+// Who is asking: the signed-in person, or for now the number today's app sends.
+function asker(req) {
+  const body = req.body || {};
+  return { ...body, userId: req.user ? req.user.id : body.userId };
+}
+
 function savingsRoute(label, work) {
   return async (req, res) => {
     try {
@@ -362,21 +377,21 @@ app.get('/api/savings/targets', closeFirst,
   savingsRoute('GET /api/savings/targets', () => savings.listTargets()));
 
 app.post('/api/savings/targets',
-  savingsRoute('POST /api/savings/targets', (req) => savings.createTarget(req.body || {})));
+  savingsRoute('POST /api/savings/targets', (req) => savings.createTarget(asker(req))));
 
 app.post('/api/savings/targets/:id',
   savingsRoute('POST /api/savings/targets/:id', (req) => savings.updateTarget(targetId(req), req.body || {})));
 
 app.post('/api/savings/targets/:id/amount',
-  savingsRoute('POST /api/savings/targets/:id/amount', (req) => savings.setAmount(targetId(req), req.body || {})));
+  savingsRoute('POST /api/savings/targets/:id/amount', (req) => savings.setAmount(targetId(req), asker(req))));
 
 app.post('/api/savings/targets/:id/remove',
-  savingsRoute('POST /api/savings/targets/:id/remove', (req) => savings.removeTarget(targetId(req), req.body || {})));
+  savingsRoute('POST /api/savings/targets/:id/remove', (req) => savings.removeTarget(targetId(req), asker(req))));
 
 // Use savings for a charge, or take it off again
 app.post('/api/transactions/:id/savings',
   savingsRoute('POST /api/transactions/:id/savings',
-    (req) => savings.useForCharge(Number(req.params.id), req.body || {})));
+    (req) => savings.useForCharge(Number(req.params.id), asker(req))));
 
 // Planned savings, changed from the Savings card. Applies to this month on;
 // past months keep theirs (month_plans). Refused if the month has changed.
@@ -399,18 +414,18 @@ app.post('/api/savings/planned', monthGuard, async (req, res) => {
 
 // Move savings between Flex and targets
 app.post('/api/savings/move',
-  savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(req.body || {})));
+  savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(asker(req))));
 
 // Month end: the sheet for this person, choosing targets for the rest of an
 // overspend, Done, and marking the sheet seen.
 app.get('/api/close/sheet', closeFirst,
-  savingsRoute('GET /api/close/sheet', (req) => monthClose.getSheet(req.query.userId)));
+  savingsRoute('GET /api/close/sheet', (req) => monthClose.getSheet(req.user ? req.user.id : req.query.userId)));
 app.post('/api/close/:month/choose',
-  savingsRoute('POST /api/close/:month/choose', (req) => monthClose.chooseTargets(req.params.month, req.body || {})));
+  savingsRoute('POST /api/close/:month/choose', (req) => monthClose.chooseTargets(req.params.month, asker(req))));
 app.post('/api/close/:month/confirm',
-  savingsRoute('POST /api/close/:month/confirm', (req) => monthClose.confirmClose(req.params.month, req.body || {})));
+  savingsRoute('POST /api/close/:month/confirm', (req) => monthClose.confirmClose(req.params.month, asker(req))));
 app.post('/api/close/:month/seen',
-  savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, req.body || {})));
+  savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, asker(req))));
 
 // The tier: step 0 to 6, and months on track to the next step.
 app.get('/api/tier', closeFirst, savingsRoute('GET /api/tier', () => tiers.getTier()));

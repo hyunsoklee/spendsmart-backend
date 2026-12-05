@@ -1,0 +1,446 @@
+// auth.js
+// Accounts, signing in, and invite codes.
+//
+// Passwords are kept only as scrypt hashes. Signing in gives the phone a long
+// random key; only a SHA-256 hash of that key is stored, so the database never
+// holds anything that could be used to sign in. Passwords and keys are never
+// logged or sent back in an error.
+//
+// A rehearsal (dryRun) does everything and then undoes it, so the answer is
+// real but nothing is kept.
+
+const crypto = require('crypto');
+const { promisify } = require('util');
+const pool = require('./db');
+
+const scrypt = promisify(crypto.scrypt);
+
+const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const HASH_BYTES = 64;
+const NAME_MAX = 50;
+const EMAIL_MAX = 254;
+const PASSWORD_MIN = 10;
+const PASSWORD_MAX = 200;
+
+// Invite codes: no 0/O or 1/I, so a code read out loud cannot be misheard.
+const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LENGTH = 6;
+
+// Wrong tries: at most 10 in 15 minutes, per kind and per address.
+const TRY_WINDOW_MS = 15 * 60 * 1000;
+const TRY_LIMIT = 10;
+const failures = new Map();
+
+function httpError(status, message, code = null) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+async function inTransaction(dryRun, work) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query(dryRun ? 'ROLLBACK' : 'COMMIT');
+    return { ...result, dryRun: Boolean(dryRun) };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    // The same email already belongs to someone.
+    if (err.code === '23505') throw httpError(409, 'That email is already in use');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// ---------- Checking what people type ----------
+
+function cleanName(name) {
+  const clean = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > NAME_MAX) throw httpError(400, 'Enter a name of up to 50 characters');
+  return clean;
+}
+
+function cleanEmail(email) {
+  const clean = String(email == null ? '' : email).trim().toLowerCase();
+  if (clean.length > EMAIL_MAX || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) {
+    throw httpError(400, 'Enter a valid email');
+  }
+  return clean;
+}
+
+function checkPassword(password) {
+  if (typeof password !== 'string' || password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+    throw httpError(400, 'Use at least 10 characters');
+  }
+  return password;
+}
+
+function cleanCode(code) {
+  return String(code == null ? '' : code).toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function checkRole(role) {
+  if (role !== 'approver' && role !== 'viewer') throw httpError(400, 'Choose Approver or View only');
+  return role;
+}
+
+// ---------- Passwords and keys ----------
+
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = await scrypt(password, salt, HASH_BYTES, SCRYPT);
+  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), hash.toString('base64')].join('$');
+}
+
+async function verifyPassword(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [, N, r, p, saltText, hashText] = parts;
+  const expected = Buffer.from(hashText, 'base64');
+  const actual = await scrypt(String(password), Buffer.from(saltText, 'base64'), expected.length, {
+    N: Number(N), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem,
+  });
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+// When an email is unknown, a made-up hash is still checked, so the answer
+// takes as long as for a known email and reveals nothing.
+let dummyHash = null;
+async function checkUnknown(password) {
+  if (!dummyHash) dummyHash = await hashPassword(crypto.randomBytes(16).toString('hex'));
+  await verifyPassword(password, dummyHash);
+  return false;
+}
+
+function hashKey(key) {
+  return crypto.createHash('sha256').update(String(key)).digest('hex');
+}
+
+async function startSession(db, userId) {
+  const key = crypto.randomBytes(32).toString('base64url');
+  await db.query('INSERT INTO sessions (user_id, key_hash) VALUES ($1, $2)', [userId, hashKey(key)]);
+  return key;
+}
+
+function newCode() {
+  let code = '';
+  for (let i = 0; i < CODE_LENGTH; i++) code += CODE_LETTERS[crypto.randomInt(CODE_LETTERS.length)];
+  return code;
+}
+
+// ---------- Wrong tries ----------
+
+function triesKey(kind, who) {
+  return `${kind}:${who || 'unknown'}`;
+}
+
+function checkTries(kind, who) {
+  const entry = failures.get(triesKey(kind, who));
+  if (entry && Date.now() - entry.first < TRY_WINDOW_MS && entry.count >= TRY_LIMIT) {
+    throw httpError(429, 'Too many tries. Try again in 15 minutes.');
+  }
+}
+
+function addFailure(kind, who) {
+  const key = triesKey(kind, who);
+  const entry = failures.get(key);
+  if (!entry || Date.now() - entry.first >= TRY_WINDOW_MS) {
+    failures.set(key, { first: Date.now(), count: 1 });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearFailures(kind, who) {
+  failures.delete(triesKey(kind, who));
+}
+
+function publicUser(row) {
+  return { id: row.id, name: row.name, email: row.email, role: row.role };
+}
+
+// ---------- Creating an account, signing in, joining ----------
+
+// The first account. It takes over the household's first person without an
+// email (user 1, Hyun), so every charge, split and saving stays theirs.
+async function createAccount({ name, email, password, dryRun = false } = {}) {
+  const cleanedName = cleanName(name);
+  const cleanedEmail = cleanEmail(email);
+  const hash = await hashPassword(checkPassword(password));
+
+  return inTransaction(dryRun, async (db) => {
+    const { rows: taken } = await db.query('SELECT 1 FROM users WHERE email IS NOT NULL LIMIT 1');
+    if (taken.length) {
+      throw httpError(409, 'This household already has an account. Sign in, or join with a code.');
+    }
+    const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: 'approver' });
+    const key = await startSession(db, user.id);
+    return { user: publicUser(user), key };
+  });
+}
+
+// Takes over the first person in the household without an email, or adds a new one.
+async function claimPerson(db, { name, email, hash, role }) {
+  const { rows: open } = await db.query(
+    'SELECT id FROM users WHERE email IS NULL AND left_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE'
+  );
+  const values = [name, email, hash, role, role === 'approver'];
+  if (open.length) {
+    const { rows } = await db.query(
+      `UPDATE users SET name = $1, email = $2, password_hash = $3, role = $4, approval_needed = $5
+       WHERE id = $6 RETURNING id, name, email, role`,
+      [...values, open[0].id]
+    );
+    return rows[0];
+  }
+  const { rows } = await db.query(
+    `INSERT INTO users (name, email, password_hash, role, approval_needed)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id, name, email, role`,
+    values
+  );
+  return rows[0];
+}
+
+async function signIn({ email, password, from } = {}) {
+  checkTries('signin', from);
+  let cleanedEmail = null;
+  try { cleanedEmail = cleanEmail(email); } catch (_) { /* treated as a wrong try below */ }
+
+  const { rows } = cleanedEmail
+    ? await pool.query(
+        'SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = $1 AND left_at IS NULL',
+        [cleanedEmail]
+      )
+    : { rows: [] };
+  const ok = rows.length
+    ? await verifyPassword(password, rows[0].password_hash)
+    : await checkUnknown(password);
+
+  if (!ok) {
+    addFailure('signin', from);
+    throw httpError(401, 'Email or password does not match');
+  }
+  clearFailures('signin', from);
+  const key = await startSession(pool, rows[0].id);
+  return { user: publicUser(rows[0]), key };
+}
+
+// Joining with an invite code. The role comes from the invite.
+async function join({ code, name, email, password, from, dryRun = false } = {}) {
+  checkTries('join', from);
+  const cleanedCode = cleanCode(code);
+  const cleanedName = cleanName(name);
+  const cleanedEmail = cleanEmail(email);
+  const hash = await hashPassword(checkPassword(password));
+
+  return inTransaction(dryRun, async (db) => {
+    const { rows: invites } = cleanedCode.length === CODE_LENGTH
+      ? await db.query(
+          `SELECT i.id, i.role FROM invites i
+           JOIN users u ON u.id = i.created_by AND u.left_at IS NULL
+           WHERE i.code = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL AND i.expires_at > now()
+           FOR UPDATE OF i`,
+          [cleanedCode]
+        )
+      : { rows: [] };
+    if (!invites.length) {
+      addFailure('join', from);
+      throw httpError(404, 'That code does not work. Ask for a new one.');
+    }
+    const invite = invites[0];
+    const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: invite.role });
+    await db.query('UPDATE invites SET used_by = $1, used_at = now() WHERE id = $2', [user.id, invite.id]);
+    clearFailures('join', from);
+    const key = await startSession(db, user.id);
+    return { user: publicUser(user), key };
+  });
+}
+
+async function signOut(key) {
+  if (!key) return { signedOut: false };
+  await pool.query('UPDATE sessions SET ended_at = now() WHERE key_hash = $1 AND ended_at IS NULL', [hashKey(key)]);
+  return { signedOut: true };
+}
+
+// Who a key belongs to, or null. Notes the last use at most once an hour.
+async function whoIsAsking(key) {
+  if (!key) return null;
+  const { rows } = await pool.query(
+    `SELECT s.id AS session_id, u.id, u.name, u.email, u.role
+     FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.key_hash = $1 AND s.ended_at IS NULL AND u.left_at IS NULL`,
+    [hashKey(key)]
+  );
+  if (!rows.length) return null;
+  await pool.query(
+    `UPDATE sessions SET last_used_at = now() WHERE id = $1 AND last_used_at < now() - interval '1 hour'`,
+    [rows[0].session_id]
+  );
+  return publicUser(rows[0]);
+}
+
+function keyFrom(req) {
+  const header = req.get('Authorization') || '';
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
+}
+
+// Works out who is asking. For now a request without a key is still answered
+// (req.user is null), so today's app keeps working until it signs in.
+async function identify(req, res, next) {
+  try {
+    const key = keyFrom(req);
+    req.user = null;
+    if (!key) return next();
+    const user = await whoIsAsking(key);
+    if (!user) return res.status(401).json({ error: 'Signed out', code: 'signed_out' });
+    req.user = user;
+    req.sessionKey = key;
+    next();
+  } catch (err) {
+    console.error('Working out who is asking failed:', err.message);
+    res.status(500).json({ error: 'Something went wrong' });
+  }
+}
+
+// ---------- Invites ----------
+
+// A new code. Any earlier open code from the same person stops working.
+async function createInvite(userId, { role, dryRun = false } = {}) {
+  checkRole(role);
+  return inTransaction(dryRun, async (db) => {
+    const { rows: me } = await db.query(
+      "SELECT id FROM users WHERE id = $1 AND role = 'approver' AND left_at IS NULL",
+      [userId]
+    );
+    if (!me.length) throw httpError(403, 'Only approvers can invite');
+
+    // Adding a second approver needs no OK. After that, the other approvers
+    // must agree, which arrives with approvals; until then it is refused.
+    if (role === 'approver') {
+      const { rows: others } = await db.query(
+        `SELECT 1 FROM users
+         WHERE id <> $1 AND role = 'approver' AND email IS NOT NULL AND left_at IS NULL LIMIT 1`,
+        [userId]
+      );
+      if (others.length) {
+        throw httpError(409, 'Adding another approver needs the other approvers to agree. This is not ready yet.');
+      }
+    }
+
+    await db.query(
+      'UPDATE invites SET cancelled_at = now() WHERE created_by = $1 AND used_at IS NULL AND cancelled_at IS NULL',
+      [userId]
+    );
+    let code = null;
+    for (let i = 0; i < 5 && !code; i++) {
+      const candidate = newCode();
+      const { rows: clash } = await db.query(
+        'SELECT 1 FROM invites WHERE code = $1 AND used_at IS NULL AND cancelled_at IS NULL',
+        [candidate]
+      );
+      if (!clash.length) code = candidate;
+    }
+    if (!code) throw httpError(503, 'Could not make a code. Try again.');
+
+    const { rows } = await db.query(
+      'INSERT INTO invites (code, role, created_by) VALUES ($1, $2, $3) RETURNING code, role, expires_at',
+      [code, role, userId]
+    );
+    return { invite: { code: rows[0].code, role: rows[0].role, expiresAt: rows[0].expires_at } };
+  });
+}
+
+// The code this person shared most recently, if it still works.
+async function currentInvite(userId) {
+  const { rows } = await pool.query(
+    `SELECT code, role, expires_at FROM invites
+     WHERE created_by = $1 AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
+     ORDER BY id DESC LIMIT 1`,
+    [userId]
+  );
+  return { invite: rows.length ? { code: rows[0].code, role: rows[0].role, expiresAt: rows[0].expires_at } : null };
+}
+
+// ---------- The household and your own account ----------
+
+async function listHousehold() {
+  const { rows } = await pool.query(
+    `SELECT id, name, role, approval_needed, email IS NOT NULL AS joined
+     FROM users WHERE left_at IS NULL ORDER BY id`
+  );
+  return {
+    people: rows.map((r) => ({
+      id: r.id, name: r.name, role: r.role, approvalNeeded: r.approval_needed, joined: r.joined,
+    })),
+  };
+}
+
+async function changeName(userId, { name } = {}) {
+  const cleaned = cleanName(name);
+  const { rows } = await pool.query(
+    'UPDATE users SET name = $1 WHERE id = $2 AND left_at IS NULL RETURNING id, name, email, role',
+    [cleaned, userId]
+  );
+  if (!rows.length) throw httpError(404, 'That person is not in the household');
+  return { user: publicUser(rows[0]) };
+}
+
+async function checkOwnPassword(userId, password) {
+  checkTries('password', userId);
+  const { rows } = await pool.query(
+    'SELECT password_hash FROM users WHERE id = $1 AND left_at IS NULL',
+    [userId]
+  );
+  if (!rows.length || !(await verifyPassword(password, rows[0].password_hash))) {
+    addFailure('password', userId);
+    throw httpError(401, 'Password does not match');
+  }
+  clearFailures('password', userId);
+}
+
+async function changeEmail(userId, { email, password } = {}) {
+  const cleaned = cleanEmail(email);
+  await checkOwnPassword(userId, password);
+  return inTransaction(false, async (db) => {
+    const { rows } = await db.query(
+      'UPDATE users SET email = $1 WHERE id = $2 RETURNING id, name, email, role',
+      [cleaned, userId]
+    );
+    return { user: publicUser(rows[0]) };
+  });
+}
+
+// A new password signs out every other phone; this one stays signed in.
+async function changePassword(userId, { currentPassword, newPassword, currentKey } = {}) {
+  const hash = await hashPassword(checkPassword(newPassword));
+  await checkOwnPassword(userId, currentPassword);
+  return inTransaction(false, async (db) => {
+    await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, userId]);
+    await db.query(
+      'UPDATE sessions SET ended_at = now() WHERE user_id = $1 AND ended_at IS NULL AND key_hash <> $2',
+      [userId, hashKey(currentKey || '')]
+    );
+    return { changed: true };
+  });
+}
+
+module.exports = {
+  createAccount,
+  signIn,
+  join,
+  signOut,
+  whoIsAsking,
+  identify,
+  createInvite,
+  currentInvite,
+  listHousehold,
+  changeName,
+  changeEmail,
+  changePassword,
+  // For the rehearsal check only.
+  _hashPassword: hashPassword,
+  _verifyPassword: verifyPassword,
+};
