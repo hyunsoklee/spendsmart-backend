@@ -1,7 +1,7 @@
 // authRoutes.js
 // The routes for accounts and the household.
 //
-// open:      creating an account, signing in and joining. These come before the
+// open:      creating an account, signing in, joining, and looking up a code. These come before the
 //            phone's key is checked, so an old key on the phone never blocks them.
 // signedIn:  everything that needs to know who is asking.
 // viewersRead: stops a view-only person from changing anything.
@@ -32,6 +32,9 @@ open.post('/api/auth/create', send('Create account', (req, b) =>
 
 open.post('/api/auth/signin', send('Sign in', (req, b) =>
   auth.signIn({ email: b.email, password: b.password, from: req.ip }), { needsUser: false }));
+
+open.post('/api/auth/invite', send('Invite preview', (req, b) =>
+  auth.previewInvite({ code: b.code, from: req.ip }), { needsUser: false }));
 
 open.post('/api/auth/join', send('Join', (req, b) =>
   auth.join({ code: b.code, name: b.name, email: b.email, password: b.password, from: req.ip }), { needsUser: false }));

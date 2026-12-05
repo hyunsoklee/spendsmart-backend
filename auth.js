@@ -427,10 +427,31 @@ async function changePassword(userId, { currentPassword, newPassword, currentKey
   });
 }
 
+// Before joining: who shared this code, so the screen can say "Join Hyun".
+// A wrong code counts as a wrong try, like joining.
+async function previewInvite({ code, from } = {}) {
+  checkTries('join', from);
+  const cleanedCode = cleanCode(code);
+  const { rows } = cleanedCode.length === CODE_LENGTH
+    ? await pool.query(
+        `SELECT u.name, i.role FROM invites i
+         JOIN users u ON u.id = i.created_by AND u.left_at IS NULL
+         WHERE i.code = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL AND i.expires_at > now()`,
+        [cleanedCode]
+      )
+    : { rows: [] };
+  if (!rows.length) {
+    addFailure('join', from);
+    throw httpError(404, 'That code does not work. Ask for a new one.');
+  }
+  return { invite: { from: rows[0].name, role: rows[0].role } };
+}
+
 module.exports = {
   createAccount,
   signIn,
   join,
+  previewInvite,
   signOut,
   whoIsAsking,
   identify,
