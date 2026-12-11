@@ -4,6 +4,7 @@
 
 const pool = require('./db');
 const { syncConnection } = require('./sync/syncConnection');
+const { disconnectEmptyLogins } = require('./cards');
 
 // Never fetch more often than this, even when asked to.
 const FLOOR_MINUTES = 1;
@@ -29,6 +30,8 @@ async function getFreshness() {
 }
 
 async function fetchEveryBank() {
+  // Card logins whose cards were all removed: end access, if not done yet.
+  await disconnectEmptyLogins().catch((err) => console.error('Ending access failed:', err.message));
   const { rows } = await pool.query(
     `SELECT id, institution_name FROM connections WHERE status = 'active' ORDER BY id`
   );

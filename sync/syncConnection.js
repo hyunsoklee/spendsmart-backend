@@ -30,7 +30,7 @@ async function syncConnection(connectionId) {
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (connection_id, provider_account_id)
        DO UPDATE SET name = EXCLUDED.name, mask = EXCLUDED.mask
-       RETURNING id, provider_account_id, default_split_user_id`,
+       RETURNING id, provider_account_id, default_split_user_id, removed_at`,
       [conn.id, c.providerAccountId, c.name, c.mask]
     );
     accountByProviderId.set(rows[0].provider_account_id, rows[0]);
@@ -43,7 +43,7 @@ async function syncConnection(connectionId) {
   );
   const rules = await loadRules();
 
-  const counts = { added: 0, modified: 0, removed: 0, skippedNonCard: 0 };
+  const counts = { added: 0, modified: 0, removed: 0, skippedNonCard: 0, skippedRemoved: 0 };
   const client = await pool.connect();
 
   try {
@@ -54,6 +54,10 @@ async function syncConnection(connectionId) {
       const acct = accountByProviderId.get(t.providerAccountId);
       if (!acct) {
         counts.skippedNonCard += 1; // checking, savings, loans: not our business
+        continue;
+      }
+      if (acct.removed_at) {
+        counts.skippedRemoved += 1; // a removed card: its charges stay as they were
         continue;
       }
 
@@ -124,7 +128,8 @@ async function syncConnection(connectionId) {
     for (const providerTxnId of removed) {
       const res = await client.query(
         `UPDATE transactions SET removed_at = now(), updated_at = now()
-         WHERE provider = $1 AND provider_txn_id = $2 AND removed_at IS NULL`,
+         WHERE provider = $1 AND provider_txn_id = $2 AND removed_at IS NULL
+           AND account_id IN (SELECT id FROM accounts WHERE removed_at IS NULL)`,
         [adapter.PROVIDER, providerTxnId]
       );
       counts.removed += res.rowCount;

@@ -12,6 +12,7 @@
 const express = require('express');
 const auth = require('./auth');
 const household = require('./household');
+const cards = require('./cards');
 
 function send(label, work, { needsUser = true } = {}) {
   return async (req, res) => {
@@ -66,6 +67,21 @@ signedIn.post('/api/account/email', send('Change email', (req, b) =>
 signedIn.post('/api/account/password', send('Change password', (req, b) =>
   auth.changePassword(req.user.id, {
     currentPassword: b.currentPassword, newPassword: b.newPassword, currentKey: req.sessionKey,
+  })));
+
+// Cards. Only the person whose card login linked a card can remove it.
+function cardId(req) {
+  return Number(req.params.id);
+}
+
+signedIn.get('/api/cards', send('Cards', () => cards.listCards()));
+
+signedIn.get('/api/cards/:id/removal', send('Card removal', (req) => cards.removalPreview(req.user.id, cardId(req))));
+
+signedIn.post('/api/cards/:id/remove', send('Remove card', (req, b) =>
+  cards.removeCard(req.user.id, cardId(req), {
+    keepCharges: b.keepCharges !== false,
+    returnSavings: b.returnSavings === true,
   })));
 
 // Mounted on /api, after identify. A viewer may read, sign out and change

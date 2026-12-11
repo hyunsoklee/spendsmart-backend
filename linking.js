@@ -29,7 +29,7 @@ async function getLinkStatus() {
   );
   const cards = await pool.query(
     `SELECT id, connection_id, name, mask, default_split_user_id
-     FROM accounts ORDER BY id`
+     FROM accounts WHERE removed_at IS NULL ORDER BY id`
   );
   const charges = await pool.query(
     `SELECT a.connection_id, COUNT(*) AS count
