@@ -249,7 +249,11 @@ async function getSheet(userId) {
             c.from_flex_cents, c.to_choose_cents, c.uncovered_cents,
             c.confirmed_at IS NOT NULL AS confirmed
      FROM month_closes c
-     WHERE c.to_choose_cents > 0
+     WHERE (c.to_choose_cents > 0
+            -- not while the targets chosen wait for the other approvers' OK
+            AND NOT EXISTS (SELECT 1 FROM change_requests r
+                            WHERE r.status = 'waiting' AND r.kind = 'month_draws'
+                              AND r.payload->>'month' = to_char(c.month, 'YYYY-MM-DD')))
         OR NOT EXISTS (SELECT 1 FROM month_close_seen s WHERE s.month = c.month AND s.user_id = $1)
      ORDER BY c.month
      LIMIT 1`,
