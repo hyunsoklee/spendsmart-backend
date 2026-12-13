@@ -304,7 +304,20 @@ async function getSheet(userId) {
     .sort((a, b) => Math.abs(b.spent_cents - b.budget_cents) - Math.abs(a.spent_cents - a.budget_cents))
     .map(({ id, category, icon, budget_cents, spent_cents }) => ({ id, category, icon, budget_cents, spent_cents }));
 
-  return { sheet: { ...sheet, lines, holders, categories } };
+  // Someone's choice of targets for the rest of an overspend, waiting for an OK.
+  const { rows: waiting } = await pool.query(
+    `SELECT r.id, r.detail, u.name AS asked_by_name,
+            EXISTS (SELECT 1 FROM change_request_answers a
+                    WHERE a.request_id = r.id AND a.user_id = $2 AND a.answer IS NULL) AS for_me
+     FROM change_requests r
+     JOIN users u ON u.id = r.asked_by
+     WHERE r.status = 'waiting' AND r.kind = 'month_draws' AND r.payload->>'month' = $1
+     ORDER BY r.id DESC
+     LIMIT 1`,
+    [sheet.month, uid]
+  );
+
+  return { sheet: { ...sheet, lines, holders, categories, waiting_draws: waiting[0] || null } };
 }
 
 // The rest of an overspend, from the targets chosen on the sheet.
