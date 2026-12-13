@@ -287,13 +287,22 @@ function keyFrom(req) {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 }
 
-// Works out who is asking. For now a request without a key is still answered
-// (req.user is null), so today's app keeps working until it signs in.
+// Paths under /api answered without a sign-in key: the Mac-only link page
+// (guarded by its own check) and the health check, which shows no data.
+// Creating an account, signing in and joining are answered before this runs.
+function openWithoutKey(path) {
+  return path === '/health' || path === '/link' || path.startsWith('/link/');
+}
+
+// Works out who is asking. Every other request needs a valid sign-in key.
 async function identify(req, res, next) {
   try {
     const key = keyFrom(req);
     req.user = null;
-    if (!key) return next();
+    if (!key) {
+      if (openWithoutKey(req.path)) return next();
+      return res.status(401).json({ error: 'Signed out', code: 'signed_out' });
+    }
     const user = await whoIsAsking(key);
     if (!user) return res.status(401).json({ error: 'Signed out', code: 'signed_out' });
     req.user = user;
