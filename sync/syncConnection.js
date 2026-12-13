@@ -5,6 +5,7 @@
 const pool = require('../db');
 const { loadRules, categorize } = require('./categorize');
 const { decryptToken } = require('../tokenCrypto');
+const { checkRelinked } = require('./relink');
 
 // One adapter per provider. Teller or SimpleFIN would be added here.
 const adapters = {
@@ -30,7 +31,8 @@ async function syncConnection(connectionId) {
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (connection_id, provider_account_id)
        DO UPDATE SET name = EXCLUDED.name, mask = EXCLUDED.mask
-       RETURNING id, provider_account_id, default_split_user_id, removed_at`,
+       RETURNING id, provider_account_id, default_split_user_id, removed_at,
+                 replaces_account_id, history_from`,
       [conn.id, c.providerAccountId, c.name, c.mask]
     );
     accountByProviderId.set(rows[0].provider_account_id, rows[0]);
@@ -43,7 +45,7 @@ async function syncConnection(connectionId) {
   );
   const rules = await loadRules();
 
-  const counts = { added: 0, modified: 0, removed: 0, skippedNonCard: 0, skippedRemoved: 0 };
+  const counts = { added: 0, modified: 0, removed: 0, skippedNonCard: 0, skippedRemoved: 0, skippedRelinked: 0 };
   const client = await pool.connect();
 
   try {
@@ -84,6 +86,13 @@ async function syncConnection(connectionId) {
         }
       }
 
+      // A card linked again in place of a removed one: skip what the old card already has.
+      const relink = await checkRelinked(client, adapter.PROVIDER, acct, t);
+      if (relink.skip) {
+        counts.skippedRelinked += 1;
+        continue;
+      }
+
       const { rows } = await client.query(
         `INSERT INTO transactions
            (account_id, provider, provider_txn_id, amount_cents, currency, date,
@@ -120,6 +129,13 @@ async function syncConnection(connectionId) {
           t.merchantEntityId, t.categoryPrimary,
         ]
       );
+      // Same merchant, same removal day, different amount: marked for a look.
+      if (relink.maybeSameAs) {
+        await client.query(
+          'UPDATE transactions SET maybe_same_as = $1 WHERE provider = $2 AND provider_txn_id = $3',
+          [relink.maybeSameAs, adapter.PROVIDER, t.providerTxnId]
+        );
+      }
       if (rows[0].inserted) counts.added += 1;
       else counts.modified += 1;
     }
