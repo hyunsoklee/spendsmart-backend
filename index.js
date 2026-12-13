@@ -25,6 +25,22 @@ const pool = require('./db');
 const { getBudgetsWithSpent, getCategoryTransactions, getMonths, monthsBackFrom, getSavingsMonths, monthGuard } = require('./spending');
 const monthClose = require('./monthclose');
 const tiers = require('./tier');
+const requests = require('./requests');
+
+// Saves a change to the plan or, when other approvers must agree, stores it
+// as a request and answers 202 { waiting: true, request } (requests.js).
+function planRoute(label, kind, payloadOf, failMessage = 'Could not save that') {
+  return async (req, res) => {
+    try {
+      const out = await requests.changeOrAsk(kind, payloadOf(req, req.body || {}), req.user && req.user.id);
+      if (out.waiting) return res.status(202).json({ waiting: true, request: out.request });
+      res.json(out.result);
+    } catch (err) {
+      if (!err.status) console.error(`${label} failed:`, err);
+      res.status(err.status || 500).json({ error: err.status ? err.message : failMessage });
+    }
+  };
+}
 
 // Before the screens that show savings or months are read, close any month
 // whose time has come. A failure is logged and the screen still loads.
@@ -217,29 +233,9 @@ app.post('/api/setup', async (req, res) => {
   }
 });
 
-// Route 4: Update budget IN DATABASE
-app.post('/api/budgets/update', monthGuard, async (req, res) => {
-  const id = Number((req.body || {}).id);
-  const newBudget = Math.round(Number((req.body || {}).newBudget));
-
-  if (!Number.isInteger(id) || !Number.isFinite(newBudget) || newBudget < 0) {
-    return res.status(400).json({ error: 'id and newBudget are required' });
-  }
-
-  try {
-    const result = await pool.query(
-      'UPDATE budgets SET budget = $1 WHERE id = $2',
-      [newBudget, id]
-    );
-    if (result.rowCount === 0) {
-      return res.status(404).json({ error: 'No such category' });
-    }
-    res.json({ success: true, id, newBudget });
-  } catch (error) {
-    console.error('POST /api/budgets/update failed:', error.message);
-    res.status(500).json({ error: 'Database error' });
-  }
-});
+// Route 4: A category's budget (plan.js; waits for an OK when others must agree)
+app.post('/api/budgets/update', monthGuard, planRoute('POST /api/budgets/update', 'budget',
+  (req, b) => ({ id: Number(b.id), newBudget: Math.round(Number(b.newBudget)) }), 'Database error'));
 
 // Fetch new charges from the banks, unless they were fetched recently.
 const { refreshFromBanks } = require('./syncAll');
@@ -288,14 +284,15 @@ app.post('/api/categories/suggest', async (req, res) => {
   }
 });
 
-app.post('/api/categories', monthGuard, async (req, res) => {
-  try {
-    res.json(await createCategory(req.body));
-  } catch (err) {
-    if (!err.status) console.error('POST /api/categories failed:', err.message);
-    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not add the category' });
-  }
-});
+app.post('/api/categories', monthGuard, planRoute('POST /api/categories', 'new_category',
+  (req, b) => ({
+    name: b.name,
+    icon: b.icon,
+    kinds: b.kinds,
+    budget: b.budget,
+    takenFromId: b.takenFromId === undefined ? null : b.takenFromId,
+    ...(b.sourceBecomes !== undefined ? { sourceBecomes: b.sourceBecomes } : {}),
+  }), 'Could not add the category'));
 
 app.post('/api/categories/:id', async (req, res) => {
   try {
@@ -306,14 +303,9 @@ app.post('/api/categories/:id', async (req, res) => {
   }
 });
 
-app.post('/api/categories/:id/remove', monthGuard, async (req, res) => {
-  try {
-    res.json(await removeCategory(Number(req.params.id), req.body));
-  } catch (err) {
-    if (!err.status) console.error('POST /api/categories/:id/remove failed:', err.message);
-    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not remove the category' });
-  }
-});
+app.post('/api/categories/:id/remove', monthGuard, planRoute('POST /api/categories/:id/remove', 'remove_category',
+  (req, b) => ({ id: Number(req.params.id), returnToId: b.returnToId, dropBudget: b.dropBudget === true }),
+  'Could not remove the category'));
 
 app.get('/api/categories/:id/removal', async (req, res) => {
   try {
@@ -342,14 +334,8 @@ app.get('/api/categories/:id/kinds', async (req, res) => {
   }
 });
 
-app.post('/api/categories/:id/kinds', async (req, res) => {
-  try {
-    res.json(await setCategoryKinds(Number(req.params.id), req.body));
-  } catch (err) {
-    if (!err.status) console.error('POST /api/categories/:id/kinds failed:', err.message);
-    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save' });
-  }
-});
+app.post('/api/categories/:id/kinds', planRoute('POST /api/categories/:id/kinds', 'category_kinds',
+  (req, b) => ({ id: Number(req.params.id), kinds: b.kinds }), 'Could not save'));
 
 // Savings targets
 const savings = require('./savings');
@@ -376,52 +362,73 @@ const targetId = (req) => Number(req.params.id);
 app.get('/api/savings/targets', closeFirst,
   savingsRoute('GET /api/savings/targets', () => savings.listTargets()));
 
-app.post('/api/savings/targets',
-  savingsRoute('POST /api/savings/targets', (req) => savings.createTarget(asker(req))));
+// Adding a target always waits for an OK when others must agree.
+app.post('/api/savings/targets', planRoute('POST /api/savings/targets', 'new_target',
+  (req, b) => ({
+    name: b.name,
+    goalCents: b.goalCents,
+    savedCents: b.savedCents === undefined ? 0 : b.savedCents,
+    budgetId: b.budgetId === undefined ? null : b.budgetId,
+    monthlyCents: b.monthlyCents === undefined ? null : b.monthlyCents,
+  })));
 
-app.post('/api/savings/targets/:id',
-  savingsRoute('POST /api/savings/targets/:id', (req) => savings.updateTarget(targetId(req), req.body || {})));
-
-app.post('/api/savings/targets/:id/amount',
-  savingsRoute('POST /api/savings/targets/:id/amount', (req) => savings.setAmount(targetId(req), asker(req))));
-
-app.post('/api/savings/targets/:id/remove',
-  savingsRoute('POST /api/savings/targets/:id/remove', (req) => savings.removeTarget(targetId(req), asker(req))));
-
-// Use savings for a charge, or take it off again
-app.post('/api/transactions/:id/savings',
-  savingsRoute('POST /api/transactions/:id/savings',
-    (req) => savings.useForCharge(Number(req.params.id), asker(req))));
-
-// Planned savings, changed from the Savings card. Applies to this month on;
-// past months keep theirs (month_plans). Refused if the month has changed.
-app.post('/api/savings/planned', monthGuard, async (req, res) => {
-  const value = Number((req.body || {}).plannedSavings);
-  if (!Number.isInteger(value) || value < 0 || value > 10000000) {
-    return res.status(400).json({ error: 'Planned savings must be whole dollars, $0 or more' });
-  }
+// Editing a target: its name and category save straight away; its goal and
+// amount each month wait for an OK when others must agree.
+app.post('/api/savings/targets/:id', async (req, res) => {
+  const b = req.body || {};
   try {
-    await pool.query(
-      'UPDATE household_settings SET planned_savings = $1, updated_at = now() WHERE id = 1',
-      [value]
-    );
-    res.json({ plannedSavings: value });
-  } catch (error) {
-    console.error('POST /api/savings/planned failed:', error.message);
-    res.status(500).json({ error: 'Database error' });
+    const id = targetId(req);
+    const free = {};
+    if (b.name !== undefined) free.name = b.name;
+    if (b.budgetId !== undefined) free.budgetId = b.budgetId;
+    const planned = {};
+    if (b.goalCents !== undefined) planned.goalCents = b.goalCents;
+    if (b.monthlyCents !== undefined) planned.monthlyCents = b.monthlyCents;
+    // Everything is test-run together first, so nothing is half saved.
+    await savings.updateTarget(id, { ...free, ...planned, dryRun: true });
+
+    let result = Object.keys(free).length ? await savings.updateTarget(id, free) : null;
+    if (Object.keys(planned).length) {
+      const out = await requests.changeOrAsk('target_plan', { id, ...planned }, req.user && req.user.id);
+      if (out.waiting) return res.status(202).json({ waiting: true, request: out.request, target: result });
+      result = out.result;
+    }
+    res.json(result || (await savings.updateTarget(id, { dryRun: true })));
+  } catch (err) {
+    if (!err.status) console.error('POST /api/savings/targets/:id failed:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save that' });
   }
 });
 
+app.post('/api/savings/targets/:id/amount', planRoute('POST /api/savings/targets/:id/amount', 'target_amount',
+  (req, b) => ({ id: targetId(req), savedCents: b.savedCents })));
+
+app.post('/api/savings/targets/:id/remove', planRoute('POST /api/savings/targets/:id/remove', 'remove_target',
+  (req, b) => ({ id: targetId(req), moveToId: b.moveToId === undefined ? null : b.moveToId })));
+
+// Use savings for a charge, or take it off again
+app.post('/api/transactions/:id/savings', planRoute('POST /api/transactions/:id/savings', 'use_savings',
+  (req, b) => ({
+    transactionId: Number(req.params.id),
+    targetId: b.targetId === undefined ? null : b.targetId,
+    amountCents: b.amountCents === undefined ? 0 : b.amountCents,
+  })));
+
+// Planned savings, changed from the Savings card. Applies to this month on;
+// past months keep theirs (month_plans). Refused if the month has changed.
+app.post('/api/savings/planned', monthGuard, planRoute('POST /api/savings/planned', 'planned_savings',
+  (req, b) => ({ plannedSavings: Number(b.plannedSavings) }), 'Database error'));
+
 // Move savings between Flex and targets
-app.post('/api/savings/move',
-  savingsRoute('POST /api/savings/move', (req) => savings.moveSavings(asker(req))));
+app.post('/api/savings/move', planRoute('POST /api/savings/move', 'move_savings',
+  (req, b) => ({ fromId: b.fromId, toId: b.toId, amountCents: b.amountCents })));
 
 // Month end: the sheet for this person, choosing targets for the rest of an
 // overspend, Done, and marking the sheet seen.
 app.get('/api/close/sheet', closeFirst,
   savingsRoute('GET /api/close/sheet', (req) => monthClose.getSheet(req.user ? req.user.id : req.query.userId)));
-app.post('/api/close/:month/choose',
-  savingsRoute('POST /api/close/:month/choose', (req) => monthClose.chooseTargets(req.params.month, asker(req))));
+app.post('/api/close/:month/choose', planRoute('POST /api/close/:month/choose', 'month_draws',
+  (req, b) => ({ month: req.params.month, draws: b.draws })));
 app.post('/api/close/:month/confirm',
   savingsRoute('POST /api/close/:month/confirm', (req) => monthClose.confirmClose(req.params.month, asker(req))));
 app.post('/api/close/:month/seen',
@@ -429,6 +436,20 @@ app.post('/api/close/:month/seen',
 
 // The tier: step 0 to 6, and months on track to the next step.
 app.get('/api/tier', closeFirst, savingsRoute('GET /api/tier', () => tiers.getTier()));
+
+// Requests waiting for an OK (requests.js)
+const requestId = (req) => Number(req.params.id);
+const who = (req) => req.user && req.user.id;
+app.get('/api/requests',
+  savingsRoute('GET /api/requests', (req) => requests.listRequests(who(req))));
+app.post('/api/requests/:id/approve',
+  savingsRoute('POST /api/requests/:id/approve', (req) => requests.approve(requestId(req), who(req))));
+app.post('/api/requests/:id/decline',
+  savingsRoute('POST /api/requests/:id/decline', (req) => requests.decline(requestId(req), who(req))));
+app.post('/api/requests/:id/cancel',
+  savingsRoute('POST /api/requests/:id/cancel', (req) => requests.cancel(requestId(req), who(req))));
+app.post('/api/requests/:id/seen',
+  savingsRoute('POST /api/requests/:id/seen', (req) => requests.markSeen(requestId(req), who(req))));
 
 // What a target was used for
 app.get('/api/savings/targets/:id/uses',

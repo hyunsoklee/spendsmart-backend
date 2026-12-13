@@ -13,6 +13,7 @@ const express = require('express');
 const auth = require('./auth');
 const household = require('./household');
 const cards = require('./cards');
+const requests = require('./requests');
 const sameCharge = require('./sameCharge');
 
 function send(label, work, { needsUser = true } = {}) {
@@ -53,7 +54,19 @@ signedIn.get('/api/household', send('Household', async () => ({
   timeZone: await household.getTimeZone(),
 })));
 
-signedIn.post('/api/household/time-zone', send('Time zone', (req, b) => household.setTimeZone(b.timeZone)));
+// Waits for an OK when other approvers must agree (answers 202 then).
+signedIn.post('/api/household/time-zone', async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Signed out', code: 'signed_out' });
+  try {
+    const out = await requests.changeOrAsk('time_zone', { timeZone: (req.body || {}).timeZone }, req.user.id);
+    if (out.waiting) return res.status(202).json({ waiting: true, request: out.request });
+    res.json(out.result);
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('Time zone failed:', err.message);
+    res.status(status).json({ error: status >= 500 ? 'Something went wrong' : err.message, code: err.code || null });
+  }
+});
 
 signedIn.post('/api/invites', send('Invite', (req, b) => auth.createInvite(req.user.id, { role: b.role })));
 

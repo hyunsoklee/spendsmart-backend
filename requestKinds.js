@@ -336,6 +336,24 @@ const KINDS = {
     apply: ({ month, draws }, userId) => monthClose.chooseTargets(month, { draws, userId }),
   },
 
+  // A new target (Hyun, Dec 12: always needs an OK).
+  // payload: { name, goalCents, savedCents, budgetId, monthlyCents }
+  new_target: {
+    async check(input, userId) {
+      const r = await savings.createTarget({ ...input, userId, dryRun: true });
+      const parts = [`Goal ${money(r.goal_cents)}`];
+      if (r.monthly_cents) parts.push(`each month ${money(r.monthly_cents)}`);
+      if (r.saved_cents > 0) parts.push(`starts with ${money(r.saved_cents)}`);
+      return {
+        title: `Add ${r.name} savings`,
+        detail: parts.join(' · '),
+        key: `new_target:${r.name.toLowerCase()}`,
+        about: [],
+      };
+    },
+    apply: (input, userId) => savings.createTarget({ ...input, userId, dryRun: false }),
+  },
+
   // The home time zone. payload: { timeZone }
   time_zone: {
     async check({ timeZone }) {
