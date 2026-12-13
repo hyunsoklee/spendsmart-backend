@@ -13,6 +13,7 @@ const express = require('express');
 const auth = require('./auth');
 const household = require('./household');
 const cards = require('./cards');
+const sameCharge = require('./sameCharge');
 
 function send(label, work, { needsUser = true } = {}) {
   return async (req, res) => {
@@ -83,6 +84,12 @@ signedIn.post('/api/cards/:id/remove', send('Remove card', (req, b) =>
     keepCharges: b.keepCharges !== false,
     returnSavings: b.returnSavings === true,
   })));
+
+// A charge that may be the same as one from a removed card.
+signedIn.get('/api/transactions/:id/same', send('Same charge', (req) => sameCharge.getPair(req.params.id)));
+
+signedIn.post('/api/transactions/:id/same', send('Settle same charge', (req, b) =>
+  sameCharge.settle(req.params.id, { keep: b.keep })));
 
 // Mounted on /api, after identify. A viewer may read, sign out and change
 // their own name, email and password; nothing else that changes data.

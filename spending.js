@@ -131,6 +131,8 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
             u.name AS split_name,     -- null = Shared
             a.name AS card_name,
             a.mask AS card_mask,
+            -- A possible twin from a removed card (see sameCharge.js). null when none.
+            (SELECT x.maybe_same_as FROM transactions x WHERE x.id = t.id) AS maybe_same_as,
             -- What savings covered, and from which target. 0 and null when none.
             COALESCE(-l.amount_cents, 0)::int AS savings_cents,
             l.target_id AS savings_target_id,
