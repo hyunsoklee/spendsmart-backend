@@ -64,12 +64,20 @@ async function removalPreview(userId, accountId) {
   checkId(accountId);
   const card = await findCard(pool, accountId);
   const { rows } = await pool.query(
-    `SELECT COALESCE(SUM(-l.amount_cents), 0)::int AS cents ${OPEN_MONTH_SAVINGS}`,
+    `SELECT COALESCE(SUM(-l.amount_cents), 0)::int AS cents,
+            array_agg(DISTINCT date_trunc('month', t.counted_on)::date
+                      ORDER BY date_trunc('month', t.counted_on)::date) AS months
+     ${OPEN_MONTH_SAVINGS}`,
     [accountId]
   );
+  // The months those savings were used in, by name, for the sheet's note.
+  const months = (rows[0].months || [])
+    .filter(Boolean)
+    .map((m) => new Date(m).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }));
   return {
     canRemove: card.user_id === userId,
     savingsReturnableCents: rows[0].cents,
+    savingsMonths: months,
   };
 }
 
