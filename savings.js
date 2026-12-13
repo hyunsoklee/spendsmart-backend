@@ -298,12 +298,13 @@ async function listUses(targetId) {
   const { rows } = await pool.query(
     `SELECT l.id, l.transaction_id,
             -l.amount_cents AS used_cents,
-            to_char(t.date, 'YYYY-MM-DD') AS date,
-            COALESCE(t.merchant_name, t.raw_description, 'Unknown') AS merchant
+            to_char(COALESCE(t.date, l.created_at::date), 'YYYY-MM-DD') AS date,
+            CASE WHEN t.id IS NULL THEN 'A removed charge'
+                 ELSE COALESCE(t.merchant_name, t.raw_description, 'Unknown') END AS merchant
      FROM savings_lines l
-     JOIN transactions t ON t.id = l.transaction_id
+     LEFT JOIN transactions t ON t.id = l.transaction_id
      WHERE l.target_id = $1 AND l.kind = 'charge'
-     ORDER BY t.date DESC, l.id DESC`,
+     ORDER BY COALESCE(t.date, l.created_at::date) DESC, l.id DESC`,
     [checkId(targetId)]
   );
   return { uses: rows };
