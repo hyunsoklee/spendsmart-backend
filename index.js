@@ -237,6 +237,18 @@ app.post('/api/setup', async (req, res) => {
 app.post('/api/budgets/update', monthGuard, planRoute('POST /api/budgets/update', 'budget',
   (req, b) => ({ id: Number(b.id), newBudget: Math.round(Number(b.newBudget)) }), 'Database error'));
 
+// Route 4b: Budgets and planned savings changed together, always balanced:
+// Adjust with where the money comes from or goes, spread over several items,
+// and the month plan (plan.js setPlan; waits for an OK when others must agree).
+app.post('/api/plan/change', monthGuard, planRoute('POST /api/plan/change', 'budget_plan',
+  (req, b) => ({
+    plan: b.plan === true,
+    main: Number.isInteger(b.main) ? b.main : null,
+    lines: b.lines,
+    plannedSavings: b.plannedSavings === undefined ? undefined : b.plannedSavings,
+    totalChange: b.totalChange === undefined ? 0 : b.totalChange,
+  }), 'Could not save the changes'));
+
 // Fetch new charges from the banks, unless they were fetched recently.
 const { refreshFromBanks } = require('./syncAll');
 
@@ -446,6 +458,18 @@ app.post('/api/requests/:id/approve',
   savingsRoute('POST /api/requests/:id/approve', (req) => requests.approve(requestId(req), who(req))));
 app.post('/api/requests/:id/decline',
   savingsRoute('POST /api/requests/:id/decline', (req) => requests.decline(requestId(req), who(req))));
+app.post('/api/requests/:id/counter',
+  savingsRoute('POST /api/requests/:id/counter', (req) => requests.counter(requestId(req), who(req), req.body || {})));
+
+// Passes (passes.js): asking for one, offering one, ending one early, Got it.
+app.post('/api/passes/ask', planRoute('POST /api/passes/ask', 'pass',
+  (req, b) => ({ until: b.until })));
+app.post('/api/passes/grant', planRoute('POST /api/passes/grant', 'pass_grant',
+  (req, b) => ({ holderId: b.holderId, until: b.until, suggested: false })));
+app.post('/api/passes/:id/end',
+  savingsRoute('POST /api/passes/:id/end', (req) => requests.endPass(requestId(req), who(req))));
+app.post('/api/passes/:id/seen',
+  savingsRoute('POST /api/passes/:id/seen', (req) => requests.passSeen(requestId(req), who(req))));
 app.post('/api/requests/:id/cancel',
   savingsRoute('POST /api/requests/:id/cancel', (req) => requests.cancel(requestId(req), who(req))));
 app.post('/api/requests/:id/seen',

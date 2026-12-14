@@ -11,6 +11,11 @@
 //                             about    categories, targets and charges it
 //                                      concerns, such as 'category:12'
 //                             needsOk  false when nothing would really change
+//                             lines    optional: what changes, line by line, for
+//                                      showing it ({ tag, name, was, now })
+//                             payload  optional: the payload to keep, with what
+//                                      the person saw ("was"), checked on apply
+//                             skip     optional: people not to ask (user ids)
 //   apply(payload, userId)  makes the change, with the same code as today, and
 //                           returns what the route has always returned
 //   removes(payload)        optional: what no longer exists once applied, so
@@ -22,6 +27,7 @@ const categories = require('./categories');
 const savings = require('./savings');
 const monthClose = require('./monthclose');
 const household = require('./household');
+const passes = require('./passes');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -96,6 +102,27 @@ function kindList(codes, labels) {
   return `${codes.length} kinds`;
 }
 
+// The month plan and other balanced changes, as plan.setPlan takes them.
+function planPayload(input) {
+  const p = input || {};
+  const num = (v) => (v === undefined || v === null ? v : Number(v));
+  const lines = Array.isArray(p.lines)
+    ? p.lines.map((l) => ({ id: num(l && l.id), budget: num(l && l.budget), ...(l && l.was !== undefined ? { was: num(l.was) } : {}) }))
+    : p.lines;
+  const ps = p.plannedSavings === undefined || p.plannedSavings === null
+    ? undefined
+    : { value: num(p.plannedSavings.value), ...(p.plannedSavings.was !== undefined ? { was: num(p.plannedSavings.was) } : {}) };
+  return {
+    plan: p.plan === true,
+    main: Number.isInteger(p.main) ? p.main : null,
+    lines,
+    plannedSavings: ps,
+    totalChange: p.totalChange === undefined ? 0 : num(p.totalChange),
+    ...(p.asked && typeof p.asked === 'object' ? { asked: p.asked } : {}),
+    ...(Number.isInteger(p.counterOf) ? { counterOf: p.counterOf } : {}),
+  };
+}
+
 const KINDS = {
   // A category's budget. payload: { id, newBudget }
   budget: {
@@ -107,6 +134,7 @@ const KINDS = {
         detail: `Now ${dollars(r.was)} · ${await thisMonthName()}`,
         key: `budget:${id}`,
         about: [`category:${id}`],
+        lines: [{ tag: `category:${id}`, name: titleCase(r.category), was: r.was, now: newBudget }],
       };
     },
     apply: ({ id, newBudget }) => plan.setBudget(id, newBudget),
@@ -122,6 +150,7 @@ const KINDS = {
         detail: `Now ${dollars(r.was)} · ${await thisMonthName()}`,
         key: 'planned_savings',
         about: [],
+        lines: [{ tag: 'planned_savings', name: 'Planned savings', was: r.was, now: plannedSavings }],
       };
     },
     apply: ({ plannedSavings }) => plan.setPlannedSavings(plannedSavings),
@@ -352,6 +381,102 @@ const KINDS = {
       };
     },
     apply: (input, userId) => savings.createTarget({ ...input, userId, dryRun: false }),
+  },
+
+  // Budgets and planned savings changed together, always balanced (plan.js
+  // setPlan): the Adjust pop-up with where the money comes from or goes,
+  // spread over several items, and the month plan.
+  // payload: { plan, main, lines: [{ id, budget }], plannedSavings: { value },
+  //            totalChange, asked, counterOf }
+  //   plan       true for the month plan
+  //   main       the category the person started from (Adjust), if any
+  //   asked      on an edited plan sent back: what was asked, by tag
+  //   counterOf  on an edited plan sent back: the request it answers
+  budget_plan: {
+    async check(input) {
+      const payload = planPayload(input);
+      const r = await plan.setPlan(payload, { dryRun: true });
+      const lines = r.lines.map((l) => ({ tag: `category:${l.id}`, name: titleCase(l.category), was: l.was, now: l.now }));
+      if (r.plannedSavings) lines.push({ tag: 'planned_savings', name: 'Planned savings', ...r.plannedSavings });
+      const changed = lines.filter((l) => l.now !== l.was);
+      const month = await thisMonthName();
+      const mainTag = payload.main ? `category:${payload.main}` : null;
+      const main = changed.find((l) => l.tag === mainTag) || changed[0];
+      const rest = changed.filter((l) => l !== main);
+      const totalLine = `spend + save ${dollars(r.totalBefore)} → ${dollars(r.totalAfter)}`;
+
+      let title;
+      let detail;
+      if (payload.plan) {
+        title = `${month} plan`;
+        detail = r.totalAfter === r.totalBefore
+          ? `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned spend + save the same`
+          : `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned ${totalLine}`;
+      } else if (changed.length === 1) {
+        title = `Change ${main.name} to ${dollars(main.now)}`;
+        detail = `${r.totalAfter > r.totalBefore ? 'Raises' : 'Lowers'} ${totalLine}`;
+      } else if (changed.length === 2 && r.totalAfter === r.totalBefore) {
+        const other = rest[0];
+        title = `Change ${main.name} to ${dollars(main.now)}`;
+        detail = `${main.now > main.was ? 'From' : 'To'} ${other.name} · ${dollars(other.was)} → ${dollars(other.now)}`;
+      } else {
+        title = `Change ${month} budgets`;
+        detail = changed.map((l) => `${l.name} ${dollars(l.now)}`).join(' · ');
+      }
+      return {
+        needsOk: changed.length > 0,
+        title,
+        detail,
+        key: payload.plan ? 'month_plan' : `budget_plan:${main ? main.tag : 'none'}`,
+        about: changed.map((l) => l.tag).filter((t) => t.startsWith('category:')),
+        lines,
+        payload: {
+          ...payload,
+          lines: r.lines.map((l) => ({ id: l.id, budget: l.now, was: l.was })),
+          plannedSavings: r.plannedSavings ? { value: r.plannedSavings.now, was: r.plannedSavings.was } : undefined,
+        },
+      };
+    },
+    apply: (input) => plan.setPlan(planPayload(input)),
+  },
+
+  // Asking for a pass, in the first 3 days of a month (passes.js).
+  // payload: { until: 'YYYY-MM-DD' }, the last day
+  pass: {
+    async check({ until }) {
+      const u = await passes.checkUntil(until, { asking: true });
+      return {
+        title: `Adjust ${u.monthName} budgets and savings until ${u.day}`,
+        detail: '',
+        key: 'pass',
+        about: [],
+      };
+    },
+    apply: ({ until }, userId) => passes.start(userId, until, null),
+  },
+
+  // Offering a pass to someone ("Let Hyunsok adjust for a few days"), or
+  // suggesting another date for one asked for. An offer does not wait for the
+  // person it is offered to; another date does.
+  // payload: { holderId, until, suggested, asked, counterOf }
+  pass_grant: {
+    async check({ holderId, until, suggested = false, asked }, userId) {
+      if (!Number.isInteger(holderId) || holderId === userId) throw httpError(400, 'Choose who may adjust');
+      const { rows } = await pool.query(
+        "SELECT name FROM users WHERE id = $1 AND role = 'approver' AND left_at IS NULL AND email IS NOT NULL",
+        [holderId]
+      );
+      if (rows.length === 0) throw httpError(400, 'Choose who may adjust');
+      const u = await passes.checkUntil(until);
+      return {
+        title: `Let ${rows[0].name} adjust ${u.monthName} budgets and savings until ${u.day}`,
+        detail: suggested && asked ? `Another date · asked ${passes.shortDay(asked)}` : '',
+        key: `pass_grant:${holderId}`,
+        about: [],
+        skip: suggested ? [] : [holderId],
+      };
+    },
+    apply: ({ holderId, until }, userId) => passes.start(holderId, until, userId),
   },
 
   // The home time zone. payload: { timeZone }

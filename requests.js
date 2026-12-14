@@ -17,9 +17,21 @@
 //   - a request about a category, target or charge that has gone is dropped
 //     without a word, and so is one that can no longer be made when approved
 //   - a declined request shows once to the person who asked, until Got it
+//
+// Edit and send back: an approver may answer a plan, or a pass asked for,
+// with changes of their own. The first request is then 'countered', and the
+// edited one is a new request from the approver, waiting for the others.
+//
+// A pass (passes.js): while someone holds one, their changes to budgets and
+// planned savings save straight away and are kept as approved requests with
+// pass_id set, so the others can see each one.
 
 const pool = require('./db');
 const KINDS = require('./requestKinds');
+const passes = require('./passes');
+
+// Changes a pass lets someone make without an OK.
+const PASS_KINDS = new Set(['budget_plan', 'budget', 'planned_savings']);
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -80,18 +92,48 @@ async function changeOrAsk(kindName, payload, userId) {
   if (!kind) throw new Error(`Unknown kind of change: ${kindName}`);
   checkUser(userId);
 
-  if ((await approversToAsk(pool, userId)).length > 0) {
+  const others = await approversToAsk(pool, userId);
+  if (others.length > 0) {
     const info = await kind.check(payload, userId);
-    if (info.needsOk !== false) {
+    const skip = new Set(info.skip || []);
+    if (info.needsOk !== false && others.some((p) => !skip.has(p.id))) {
+      if (PASS_KINDS.has(kindName)) {
+        const pass = await passes.activePass(pool, userId);
+        if (pass) return { waiting: false, result: await applyWithPass(kindName, kind, info, payload, userId, pass) };
+      }
       return { waiting: true, request: await store(kindName, payload, info, userId) };
     }
+    return { waiting: false, result: await applyNow(kind, info.payload || payload, userId) };
   }
   return { waiting: false, result: await applyNow(kind, payload, userId) };
 }
 
+// A change made with a pass: saved now, and kept so the others can see it.
+async function applyWithPass(kindName, kind, info, payload, userId, pass) {
+  const kept = info.payload || payload;
+  const result = await applyNow(kind, kept, userId);
+  try {
+    await pool.query(
+      `INSERT INTO change_requests (kind, replace_key, about, payload, title, detail, month, asked_by,
+                                    status, decided_at, lines, pass_id)
+       SELECT $1, $2, $3, $4, $5, $6, date_trunc('month', now() AT TIME ZONE s.time_zone)::date, $7,
+              'approved', now(), $8, $9
+       FROM household_settings s WHERE s.id = 1`,
+      [kindName, info.key, info.about || [], JSON.stringify(kept), info.title, info.detail || '', userId,
+       JSON.stringify(info.lines || []), pass.id]
+    );
+  } catch (err) {
+    // The change is saved; only the record of it for the others is missing.
+    console.error('Keeping a change made with a pass failed:', err.message);
+  }
+  return result;
+}
+
 async function store(kindName, payload, info, userId) {
+  const kept = info.payload || payload;
+  const skip = new Set(info.skip || []);
   const id = await inTransaction(async (client) => {
-    const askNow = await approversToAsk(client, userId);
+    const askNow = (await approversToAsk(client, userId)).filter((p) => !skip.has(p.id));
     // The same person asking again for the same thing replaces the older
     // request, and clears a decline of it from their list.
     await client.query(
@@ -105,11 +147,12 @@ async function store(kindName, payload, info, userId) {
       [userId, info.key]
     );
     const { rows } = await client.query(
-      `INSERT INTO change_requests (kind, replace_key, about, payload, title, detail, month, asked_by)
-       SELECT $1, $2, $3, $4, $5, $6, date_trunc('month', now() AT TIME ZONE s.time_zone)::date, $7
+      `INSERT INTO change_requests (kind, replace_key, about, payload, title, detail, month, asked_by, lines)
+       SELECT $1, $2, $3, $4, $5, $6, date_trunc('month', now() AT TIME ZONE s.time_zone)::date, $7, $8
        FROM household_settings s WHERE s.id = 1
        RETURNING id`,
-      [kindName, info.key, info.about || [], JSON.stringify(payload), info.title, info.detail || '', userId]
+      [kindName, info.key, info.about || [], JSON.stringify(kept), info.title, info.detail || '', userId,
+       JSON.stringify(info.lines || [])]
     );
     for (const person of askNow) {
       await client.query(
@@ -208,6 +251,56 @@ async function decline(id, userId) {
   return { id, status: 'declined' };
 }
 
+// Edit and send back: an approver answers a plan, or a pass asked for, with
+// changes of their own. body for a plan: { lines, plannedSavings, totalChange };
+// for a pass: { until }. Returns { id, status: 'countered', request }.
+async function counter(id, userId, body = {}) {
+  checkUser(userId);
+  checkId(id);
+  await tidy({ finish: false });
+  const { rows } = await pool.query(
+    `SELECT r.id, r.kind, r.status, r.payload, r.lines, r.asked_by,
+            EXISTS (SELECT 1 FROM change_request_answers a JOIN users w ON w.id = a.user_id
+                    WHERE a.request_id = r.id AND a.user_id = $2 AND a.answer IS NULL AND ${STILL_COUNTS}) AS for_me
+     FROM change_requests r WHERE r.id = $1`,
+    [id, userId]
+  );
+  if (rows.length === 0) throw httpError(404, 'That request does not exist');
+  const r = rows[0];
+  if (r.status !== 'waiting') throw httpError(409, 'That request is no longer waiting');
+  if (!r.for_me) throw httpError(403, 'This request is not waiting for you');
+
+  let kindName;
+  let payload;
+  if (r.kind === 'budget_plan') {
+    kindName = 'budget_plan';
+    payload = {
+      plan: r.payload.plan === true,
+      main: r.payload.main,
+      lines: body.lines,
+      plannedSavings: body.plannedSavings,
+      totalChange: body.totalChange === undefined ? 0 : body.totalChange,
+      asked: Object.fromEntries((r.lines || []).map((l) => [l.tag, l.now])),
+      counterOf: id,
+    };
+  } else if (r.kind === 'pass') {
+    kindName = 'pass_grant';
+    payload = { holderId: r.asked_by, until: body.until, suggested: true, asked: r.payload.until, counterOf: id };
+  } else {
+    throw httpError(400, 'This request cannot be sent back with changes');
+  }
+  // Test-run before anything changes, so a broken edit leaves the request as it was.
+  const info = await KINDS[kindName].check(payload, userId);
+  if (info.needsOk === false) throw httpError(400, 'Nothing would change');
+
+  const { rowCount } = await pool.query(
+    `UPDATE change_requests SET status = 'countered', decided_at = now() WHERE id = $1 AND status = 'waiting'`,
+    [id]
+  );
+  if (rowCount === 0) throw httpError(409, 'That request is no longer waiting');
+  return { id, status: 'countered', request: await store(kindName, payload, info, userId) };
+}
+
 // The person who asked takes a waiting request back.
 async function cancel(id, userId) {
   checkUser(userId);
@@ -268,7 +361,7 @@ async function tidy({ finish = true } = {}) {
 // $1 is the person reading; more conditions use $2 on.
 async function readRequests(userId, where, params = []) {
   const { rows } = await pool.query(
-    `SELECT r.id, r.kind, r.title, r.detail, r.payload, r.about, r.status,
+    `SELECT r.id, r.kind, r.title, r.detail, r.payload, r.about, r.status, r.lines,
             to_char(r.month, 'YYYY-MM-DD') AS month, r.created_at,
             r.asked_by, u.name AS asked_by_name,
             COALESCE(array_agg(w.name ORDER BY w.id)
@@ -296,6 +389,7 @@ function shape(r) {
     detail: r.detail,
     payload: r.payload,
     about: r.about,
+    lines: r.lines || [],
     status: r.status,
     month: r.month,
     createdAt: r.created_at,
@@ -309,6 +403,7 @@ function shape(r) {
 //   forYou    waiting for this person's OK
 //   yours     this person's own requests, still waiting for someone
 //   declined  this person's requests that were declined, until Got it
+//   passes    { others, mine } (passes.js listFor)
 async function listRequests(userId) {
   checkUser(userId);
   await tidy();
@@ -320,11 +415,14 @@ async function listRequests(userId) {
     forYou: rows.filter((r) => r.status === 'waiting' && r.for_me).map(shape),
     yours: rows.filter((r) => r.status === 'waiting' && r.asked_by === userId).map(shape),
     declined: rows.filter((r) => r.status === 'declined').map(shape),
+    passes: await passes.listFor(userId),
   };
 }
 
 module.exports = {
-  changeOrAsk, listRequests, approve, decline, cancel, markSeen,
+  changeOrAsk, listRequests, approve, decline, counter, cancel, markSeen,
+  endPass: (id, userId) => passes.end(id, checkUser(userId)),
+  passSeen: (id, userId) => passes.markSeen(id, checkUser(userId)),
   // for checks
   _approversToAsk: (userId) => approversToAsk(pool, userId),
   _tidy: tidy,
