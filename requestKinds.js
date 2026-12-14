@@ -507,12 +507,14 @@ const KINDS = {
       const people = r.people.filter((x) => x.now > 0 || x.was > 0);
       const hadSplit = r.people.some((x) => x.was > 0) || (await splits.readShares(pool, id)) !== null;
       const changed = remove ? hadSplit : !hadSplit || r.people.some((x) => x.was !== x.now);
+      // Each person as they stand this month: their share plus or minus this month's gifts.
+      const net = await splits.giftNet(pool, id);
       return {
         needsOk: changed,
         title: remove ? `Remove ${name} split` : hadSplit ? `Change ${name} split` : `Split ${name}`,
         detail: remove
           ? `All ${dollars(r.budget)} Shared`
-          : [...people.map((x) => `${x.name} ${dollars(x.now)}`), `Shared ${dollars(r.shared.now)}`].join(' · '),
+          : [...people.map((x) => `${x.name} ${dollars(x.now + (net[x.userId] || 0))}`), `Shared ${dollars(r.shared.now)}`].join(' · '),
         key: `split:${id}`,
         about: [`category:${id}`],
         lines: [{ tag: `category:${id}`, name, was: r.budget, now: r.budget, split: { shared: r.shared, people: r.people } }],

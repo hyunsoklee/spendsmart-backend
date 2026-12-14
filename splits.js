@@ -273,6 +273,20 @@ async function giveGift(budgetId, fromUser, { toUserId, amount, dryRun = false }
   }
 }
 
+// This month's gifts in a category, per person: + received, - given.
+async function giftNet(db, budgetId) {
+  const { rows } = await db.query(
+    'SELECT from_user, to_user, amount FROM share_gifts WHERE budget_id = $1 AND month = current_budget_month()',
+    [budgetId]
+  );
+  const net = {};
+  for (const g of rows) {
+    net[g.from_user] = (net[g.from_user] || 0) - g.amount;
+    net[g.to_user] = (net[g.to_user] || 0) + g.amount;
+  }
+  return net;
+}
+
 // One emoji, from the person who received the gift, once.
 const EMOJI = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator})/u;
 async function react(giftId, userId, emoji) {
@@ -330,5 +344,5 @@ async function listGifts(userId) {
 
 module.exports = {
   members, readShares, cutInProportion, fitShares, setShares,
-  getCategorySplit, giveGift, react, giftSeen, listGifts,
+  getCategorySplit, giveGift, giftNet, react, giftSeen, listGifts,
 };
