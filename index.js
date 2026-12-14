@@ -362,7 +362,12 @@ app.post('/api/categories/:id', async (req, res) => {
 });
 
 app.post('/api/categories/:id/remove', monthGuard, planRoute('POST /api/categories/:id/remove', 'remove_category',
-  (req, b) => ({ id: Number(req.params.id), returnToId: b.returnToId, dropBudget: b.dropBudget === true }),
+  (req, b) => ({
+    id: Number(req.params.id),
+    returnToId: b.returnToId,
+    dropBudget: b.dropBudget === true,
+    ...(Array.isArray(b.returnToMany) ? { returnToMany: b.returnToMany } : {}),
+  }),
   'Could not remove the category'));
 
 app.get('/api/categories/:id/removal', async (req, res) => {

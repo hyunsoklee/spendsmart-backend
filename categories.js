@@ -420,6 +420,7 @@ async function previewRemoveCategory(id, timeZone = homeTimeZone()) {
     g.cents += cents;
   };
 
+
   for (const row of rows) {
     if (row.category_source === 'user') {
       add('hand', 'Placed by hand', describe(other), row.amount_cents);
@@ -453,13 +454,41 @@ async function previewRemoveCategory(id, timeZone = homeTimeZone()) {
     }))
     .sort((a, b) => b.amount - a.amount || b.charges - a.charges);
 
+  // Where its budget goes, suggested: each category other than Other gets
+  // exactly what its charges come to above (this month's, as listed under
+  // "Where its charges go"); Other gets the rest. If those alone are more
+  // than the budget, they share it in proportion and Other gets nothing.
+  const budget = Number(target.budget);
+  const thisCentsTo = new Map();
+  for (const g of groups.values()) {
+    if (g.to && !g.to.isOther) thisCentsTo.set(g.to.id, (thisCentsTo.get(g.to.id) || 0) + g.cents);
+  }
+  const wants = [...thisCentsTo.entries()]
+    .map(([toId, cents]) => ({ id: toId, gets: Math.round(cents / 100), basis: 'this_month' }))
+    .filter((w) => w.gets > 0);
+  let split = wants;
+  const wanted = wants.reduce((s, w) => s + w.gets, 0);
+  if (wanted > budget) {
+    const cut = require('./splits').cutInProportion(
+      wants.map((w) => ({ userId: w.id, amount: w.gets })),
+      wanted - budget
+    );
+    split = wants.map((w, i) => ({ ...w, gets: cut[i].amount }));
+  }
+  const rest = budget - split.reduce((s, w) => s + w.gets, 0);
+  const budgetSplit = [
+    ...(rest > 0 || split.length === 0 ? [{ id: other.id, gets: rest, basis: 'rest' }] : []),
+    ...split.filter((w) => w.gets > 0).sort((a, b) => b.gets - a.gets),
+  ].map((w) => ({ ...describe(byId.get(w.id)), budget: Number(byId.get(w.id).budget), gets: w.gets, basis: w.basis }));
+
   return {
     id,
     category: target.category,
     icon: target.icon,
-    budget: Number(target.budget),
+    budget,
     moves,
     returnTo: { ...describe(other), budget: Number(other.budget) },
+    budgetSplit,
   };
 }
 
@@ -469,13 +498,29 @@ async function previewRemoveCategory(id, timeZone = homeTimeZone()) {
 //   - Its budget goes back to Other, or to returnToId if given, or is
 //     dropped from the total when dropBudget is true.
 // Other itself cannot be removed.
-// input: { returnToId, dropBudget, dryRun }
+// input: { returnToId, dropBudget, returnToMany, dryRun }
+//   returnToMany  its budget to several: [{ id, gets }], whole dollars,
+//                 together exactly its budget
 async function removeCategory(id, input) {
-  const { returnToId, dropBudget = false, dryRun = false } = input || {};
+  const { returnToId, dropBudget = false, returnToMany = null, dryRun = false } = input || {};
   if (!Number.isInteger(id)) throw httpError(400, 'Unknown category');
   const hasReturnTo = returnToId !== undefined && returnToId !== null;
   if (hasReturnTo && !Number.isInteger(returnToId)) {
     throw httpError(400, 'returnToId must be a category id');
+  }
+  if (returnToMany !== null) {
+    if (hasReturnTo || dropBudget) throw httpError(400, 'Give returnToMany alone');
+    if (!Array.isArray(returnToMany) || returnToMany.length < 1) {
+      throw httpError(400, 'returnToMany must list at least one category');
+    }
+    const seen = new Set();
+    for (const t of returnToMany) {
+      if (!t || !Number.isInteger(t.id) || t.id === id || seen.has(t.id)) {
+        throw httpError(400, 'returnToMany: each other category once');
+      }
+      if (!isAmount(t.gets) || t.gets < 1) throw httpError(400, 'returnToMany: each gets whole dollars');
+      seen.add(t.id);
+    }
   }
 
   const rules = await loadRules();
@@ -491,13 +536,24 @@ async function removeCategory(id, input) {
     if (target.is_system) throw httpError(400, 'This category cannot be removed');
     const other = all.find((b) => b.is_system);
     if (!other) throw new Error('No system category found.');
-    const returnTo = dropBudget
+    const returnTo = dropBudget || returnToMany
       ? null
       : hasReturnTo
       ? all.find((b) => b.id === returnToId)
       : other;
-    if (!dropBudget && (!returnTo || returnTo.id === id)) {
+    if (!dropBudget && !returnToMany && (!returnTo || returnTo.id === id)) {
       throw httpError(400, 'Unknown category to return the budget to');
+    }
+    let many = null;
+    if (returnToMany) {
+      if (returnToMany.reduce((s, t) => s + t.gets, 0) !== Number(target.budget)) {
+        throw httpError(400, 'Where its budget goes must add up to its budget');
+      }
+      many = returnToMany.map((t) => {
+        const b = all.find((x) => x.id === t.id);
+        if (!b) throw httpError(400, 'Unknown category to return the budget to');
+        return { id: b.id, category: b.category, was: Number(b.budget), becomes: Number(b.budget) + t.gets, gets: t.gets };
+      });
     }
 
     // The rules as they will be once this category is gone.
@@ -552,6 +608,9 @@ async function removeCategory(id, input) {
       await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [becomes, returnTo.id]);
       returnedTo = { id: returnTo.id, category: returnTo.category, was, becomes };
     }
+    for (const t of many || []) {
+      await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [t.becomes, t.id]);
+    }
 
     // 4. The category itself. Its rules go with it.
     await client.query('DELETE FROM budgets WHERE id = $1', [id]);
@@ -563,6 +622,7 @@ async function removeCategory(id, input) {
       category: target.category,
       budget: Number(target.budget),
       returnedTo,
+      returnedToMany: many,
       moved: { byRules: rows.length, toOther: hand.rowCount },
       dryRun,
     };

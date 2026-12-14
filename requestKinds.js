@@ -200,19 +200,26 @@ const KINDS = {
   // Removing a category, with where its budget goes.
   // payload: { id, returnToId, dropBudget }
   remove_category: {
-    async check({ id, returnToId, dropBudget }) {
-      const r = await categories.removeCategory(id, { returnToId, dropBudget, dryRun: true });
-      const total = r.returnedTo ? null : await spendSave();
+    async check({ id, returnToId, dropBudget, returnToMany }) {
+      const r = await categories.removeCategory(id, { returnToId, dropBudget, returnToMany, dryRun: true });
+      const many = r.returnedToMany;
+      const total = r.returnedTo || many ? null : await spendSave();
       return {
         title: `Remove ${titleCase(r.category)}`,
-        detail: r.returnedTo
+        detail: many
+          ? many.map((t) => `${dollars(t.gets)} to ${titleCase(t.category)}`).join(' · ')
+          : r.returnedTo
           ? `${dollars(r.budget)} back to ${titleCase(r.returnedTo.category)}`
           : `Lowers spend + save ${dollars(total)} → ${dollars(total - r.budget)}`,
         key: `remove_category:${id}`,
-        about: [`category:${id}`, ...(r.returnedTo ? [`category:${r.returnedTo.id}`] : [])],
+        about: [
+          `category:${id}`,
+          ...(many ? many.map((t) => `category:${t.id}`) : r.returnedTo ? [`category:${r.returnedTo.id}`] : []),
+        ],
       };
     },
-    apply: ({ id, returnToId, dropBudget }) => categories.removeCategory(id, { returnToId, dropBudget }),
+    apply: ({ id, returnToId, dropBudget, returnToMany }) =>
+      categories.removeCategory(id, { returnToId, dropBudget, returnToMany }),
     removes: ({ id }) => [`category:${id}`],
   },
 
