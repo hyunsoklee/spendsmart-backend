@@ -404,13 +404,23 @@ const KINDS = {
       const r = await plan.setPlan(payload, { dryRun: true });
       // A line whose split changes carries it, for showing: Shared and each person, before and after.
       const splitChanged = (sp) => sp && (sp.shared.was !== sp.shared.now || sp.people.some((x) => x.was !== x.now));
-      const lines = r.lines.map((l) => ({
-        tag: `category:${l.id}`,
-        name: titleCase(l.category),
-        was: l.was,
-        now: l.now,
-        ...(splitChanged(l.split) && (l.split.people.some((x) => x.was !== x.now)) ? { split: l.split } : {}),
-      }));
+      // Each person shows as they stand this month: their share plus or minus this month's gifts.
+      const thisMonth = async (id, sp) => {
+        const net = await splits.giftNet(pool, id);
+        const add = (x) => ({ ...x, was: x.was + (net[x.userId] || 0), now: x.now + (net[x.userId] || 0) });
+        return { shared: sp.shared, people: sp.people.map(add) };
+      };
+      const lines = [];
+      for (const l of r.lines) {
+        const showSplit = splitChanged(l.split) && l.split.people.some((x) => x.was !== x.now);
+        lines.push({
+          tag: `category:${l.id}`,
+          name: titleCase(l.category),
+          was: l.was,
+          now: l.now,
+          ...(showSplit ? { split: await thisMonth(l.id, l.split) } : {}),
+        });
+      }
       if (r.plannedSavings) lines.push({ tag: 'planned_savings', name: 'Planned savings', ...r.plannedSavings });
       const changed = lines.filter((l) => l.now !== l.was);
       const month = await thisMonthName();

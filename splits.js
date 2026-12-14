@@ -67,6 +67,18 @@ function cutInProportion(shares, cut) {
   return out;
 }
 
+// The same cut, in proportion to this month's amounts (each share plus or minus
+// this month's gifts), so two people with the same amount this month lose the
+// same. Falls back to the plain cut if a gift would leave a share below $0.
+function cutThisMonth(shares, cut, net) {
+  const plain = () => cutInProportion(shares, cut);
+  if (shares.every((s) => !net[s.userId])) return plain();
+  const month = shares.map((s) => ({ ...s, amount: s.amount + (net[s.userId] || 0) }));
+  if (month.some((s) => s.amount < 0)) return plain();
+  const after = cutInProportion(month, cut).map((s) => ({ ...s, amount: s.amount - (net[s.userId] || 0) }));
+  return after.some((s) => s.amount < 0) ? plain() : after;
+}
+
 // What a split looks like before and after, for showing in a request.
 function describe(before, after, budgetBefore, budgetAfter) {
   const sumB = before.reduce((s, x) => s + x.amount, 0);
@@ -104,7 +116,7 @@ async function fitShares(db, budgetId, budgetBefore, newBudget, explicit) {
     after = await checkExplicit(db, budgetId, explicit, newBudget);
   } else {
     const sum = current.reduce((s, x) => s + x.amount, 0);
-    after = sum > newBudget ? cutInProportion(current, sum - newBudget) : current.map((s) => ({ ...s }));
+    after = sum > newBudget ? cutThisMonth(current, sum - newBudget, await giftNet(db, budgetId)) : current.map((s) => ({ ...s }));
   }
   if (after.some((a, i) => !current[i] || a.amount !== current[i].amount || a.userId !== current[i].userId)) {
     await writeShares(db, budgetId, after);
@@ -343,6 +355,6 @@ async function listGifts(userId) {
 }
 
 module.exports = {
-  members, readShares, cutInProportion, fitShares, setShares,
+  members, readShares, cutInProportion, cutThisMonth, fitShares, setShares,
   getCategorySplit, giveGift, giftNet, react, giftSeen, listGifts,
 };
