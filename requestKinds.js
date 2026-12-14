@@ -104,6 +104,18 @@ function kindList(codes, labels) {
 }
 
 // The month plan and other balanced changes, as plan.setPlan takes them.
+// A line's name inside a sentence: 'planned savings', a category as it is.
+const inSentence = (l) => (l.tag === 'planned_savings' ? 'planned savings' : l.name);
+
+// Spend + save: every budget plus planned savings, in whole dollars.
+async function spendSave() {
+  const { rows } = await pool.query(
+    `SELECT (SELECT COALESCE(SUM(budget), 0) FROM budgets)::int
+          + (SELECT planned_savings FROM household_settings WHERE id = 1)::int AS total`
+  );
+  return Number(rows[0].total);
+}
+
 function planPayload(input) {
   const p = input || {};
   const num = (v) => (v === undefined || v === null ? v : Number(v));
@@ -120,7 +132,7 @@ function planPayload(input) {
     : { value: num(p.plannedSavings.value), ...(p.plannedSavings.was !== undefined ? { was: num(p.plannedSavings.was) } : {}) };
   return {
     plan: p.plan === true,
-    main: Number.isInteger(p.main) ? p.main : null,
+    main: Number.isInteger(p.main) ? p.main : p.main === 'planned_savings' ? 'planned_savings' : null,
     lines,
     plannedSavings: ps,
     totalChange: p.totalChange === undefined ? 0 : num(p.totalChange),
@@ -163,19 +175,23 @@ const KINDS = {
   },
 
   // A new category, its kinds and its budget, all as one request.
-  // payload: { name, icon, kinds, budget, takenFromId, sourceBecomes }
+  // payload: { name, icon, kinds, budget, takenFromId, sourceBecomes, takenFromMany }
   new_category: {
     async check(input) {
       const r = await categories.createCategory({ ...input, dryRun: true });
-      const from = r.takenFrom
+      const many = r.takenFromMany;
+      const total = r.takenFrom || many ? null : await spendSave();
+      const from = many
+        ? `From ${many.map((t) => `${titleCase(t.category)} ${dollars(t.was - t.becomes)}`).join(' · ')}`
+        : r.takenFrom
         ? `From ${titleCase(r.takenFrom.category)} · ${dollars(r.takenFrom.was)} → ${dollars(r.takenFrom.becomes)}`
-        : 'Added to the total';
+        : `Raises spend + save ${dollars(total)} → ${dollars(total + r.budget)}`;
       return {
         needsOk: r.budget > 0 || r.kinds.length > 0,
         title: `Add ${titleCase(r.category)} with ${dollars(r.budget)}`,
         detail: from,
         key: `new_category:${r.category.toLowerCase()}`,
-        about: r.takenFrom ? [`category:${r.takenFrom.id}`] : [],
+        about: many ? many.map((t) => `category:${t.id}`) : r.takenFrom ? [`category:${r.takenFrom.id}`] : [],
       };
     },
     apply: (input) => categories.createCategory({ ...input, dryRun: false }),
@@ -186,11 +202,12 @@ const KINDS = {
   remove_category: {
     async check({ id, returnToId, dropBudget }) {
       const r = await categories.removeCategory(id, { returnToId, dropBudget, dryRun: true });
+      const total = r.returnedTo ? null : await spendSave();
       return {
         title: `Remove ${titleCase(r.category)}`,
         detail: r.returnedTo
           ? `${dollars(r.budget)} back to ${titleCase(r.returnedTo.category)}`
-          : `${dollars(r.budget)} leaves the total`,
+          : `Lowers spend + save ${dollars(total)} → ${dollars(total - r.budget)}`,
         key: `remove_category:${id}`,
         about: [`category:${id}`, ...(r.returnedTo ? [`category:${r.returnedTo.id}`] : [])],
       };
@@ -424,7 +441,7 @@ const KINDS = {
       if (r.plannedSavings) lines.push({ tag: 'planned_savings', name: 'Planned savings', ...r.plannedSavings });
       const changed = lines.filter((l) => l.now !== l.was);
       const month = await thisMonthName();
-      const mainTag = payload.main ? `category:${payload.main}` : null;
+      const mainTag = payload.main === 'planned_savings' ? 'planned_savings' : payload.main ? `category:${payload.main}` : null;
       const main = changed.find((l) => l.tag === mainTag) || changed[0];
       const rest = changed.filter((l) => l !== main);
       const totalLine = `spend + save ${dollars(r.totalBefore)} → ${dollars(r.totalAfter)}`;
@@ -437,11 +454,11 @@ const KINDS = {
           ? `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned spend + save the same`
           : `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned ${totalLine}`;
       } else if (changed.length === 1) {
-        title = `Change ${main.name} to ${dollars(main.now)}`;
+        title = `Change ${inSentence(main)} to ${dollars(main.now)}`;
         detail = `${r.totalAfter > r.totalBefore ? 'Raises' : 'Lowers'} ${totalLine}`;
       } else if (changed.length === 2 && r.totalAfter === r.totalBefore) {
         const other = rest[0];
-        title = `Change ${main.name} to ${dollars(main.now)}`;
+        title = `Change ${inSentence(main)} to ${dollars(main.now)}`;
         detail = `${main.now > main.was ? 'From' : 'To'} ${other.name} · ${dollars(other.was)} → ${dollars(other.now)}`;
       } else {
         title = `Change ${month} budgets`;

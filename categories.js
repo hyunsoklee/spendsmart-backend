@@ -103,9 +103,13 @@ async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
   };
 }
 
-// input: { name, icon, kinds, budget, takenFromId, sourceBecomes, dryRun }
+// input: { name, icon, kinds, budget, takenFromId, sourceBecomes, takenFromMany, dryRun }
 //   takenFromId   the category the budget is taken from, or null for nowhere
-//   sourceBecomes what that category keeps (default: its budget minus the new one)
+//                 (raises spend + save)
+//   sourceBecomes what that category keeps (default: its budget minus the new
+//                 one). Older requests only: the app no longer sends it.
+//   takenFromMany Take from several: [{ id, gives }], each giving whole dollars,
+//                 together exactly the new budget; none below $0
 //   dryRun        do everything, report it, then undo it all
 async function createCategory(input, timeZone = homeTimeZone()) {
   const {
@@ -115,6 +119,7 @@ async function createCategory(input, timeZone = homeTimeZone()) {
     budget,
     takenFromId = null,
     sourceBecomes,
+    takenFromMany = null,
     dryRun = false,
   } = input || {};
 
@@ -129,6 +134,20 @@ async function createCategory(input, timeZone = homeTimeZone()) {
   }
   if (sourceBecomes !== undefined && (takenFromId === null || !isAmount(sourceBecomes))) {
     throw httpError(400, 'sourceBecomes must be a whole number of dollars');
+  }
+  if (takenFromMany !== null) {
+    if (takenFromId !== null) throw httpError(400, 'Give takenFromId or takenFromMany, not both');
+    if (!Array.isArray(takenFromMany) || takenFromMany.length < 1) {
+      throw httpError(400, 'takenFromMany must list at least one category');
+    }
+    const ids = new Set();
+    for (const t of takenFromMany) {
+      if (!t || !Number.isInteger(t.id) || ids.has(t.id)) throw httpError(400, 'takenFromMany: each category once');
+      if (!isAmount(t.gives) || t.gives < 1) throw httpError(400, 'takenFromMany: each gives whole dollars');
+      ids.add(t.id);
+    }
+    const sum = takenFromMany.reduce((s, t) => s + t.gives, 0);
+    if (sum !== budget) throw httpError(400, 'Taken from several must add up to the new budget');
   }
 
   const chosen = await pickKinds(kindCodes, timeZone);
@@ -159,6 +178,17 @@ async function createCategory(input, timeZone = homeTimeZone()) {
         throw httpError(400, 'sourceBecomes cannot be more than that category has today');
       }
       takenFrom = { id: source.id, category: source.category, was, becomes };
+    }
+    // Take from several: each gives what it was asked for, none below $0.
+    let takenMany = null;
+    if (takenFromMany !== null) {
+      takenMany = takenFromMany.map((t) => {
+        const source = existing.find((b) => b.id === t.id);
+        if (!source) throw httpError(400, 'Unknown category to take from');
+        const was = Number(source.budget);
+        if (t.gives > was) throw httpError(400, `${source.category} has only $${was}`);
+        return { id: source.id, category: source.category, was, becomes: was - t.gives };
+      });
     }
 
     // 1. The category itself.
@@ -192,6 +222,10 @@ async function createCategory(input, timeZone = homeTimeZone()) {
         takenFrom.id,
       ]);
       await require('./splits').fitShares(client, takenFrom.id, takenFrom.was, takenFrom.becomes);
+    }
+    for (const t of takenMany || []) {
+      await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [t.becomes, t.id]);
+      await require('./splits').fitShares(client, t.id, t.was, t.becomes);
     }
 
     // 4. Re-file this month's automatically filed charges of those kinds.
@@ -240,6 +274,7 @@ async function createCategory(input, timeZone = homeTimeZone()) {
       kinds: chosen.map((k) => k.kind),
       moved,
       takenFrom,
+      takenFromMany: takenMany,
       dryRun,
     };
   } catch (err) {

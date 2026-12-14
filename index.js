@@ -243,7 +243,7 @@ app.post('/api/budgets/update', monthGuard, planRoute('POST /api/budgets/update'
 app.post('/api/plan/change', monthGuard, planRoute('POST /api/plan/change', 'budget_plan',
   (req, b) => ({
     plan: b.plan === true,
-    main: Number.isInteger(b.main) ? b.main : null,
+    main: Number.isInteger(b.main) ? b.main : b.main === 'planned_savings' ? 'planned_savings' : null,
     lines: b.lines,
     plannedSavings: b.plannedSavings === undefined ? undefined : b.plannedSavings,
     totalChange: b.totalChange === undefined ? 0 : b.totalChange,
@@ -349,6 +349,7 @@ app.post('/api/categories', monthGuard, planRoute('POST /api/categories', 'new_c
     budget: b.budget,
     takenFromId: b.takenFromId === undefined ? null : b.takenFromId,
     ...(b.sourceBecomes !== undefined ? { sourceBecomes: b.sourceBecomes } : {}),
+    ...(Array.isArray(b.takenFromMany) ? { takenFromMany: b.takenFromMany } : {}),
   }), 'Could not add the category'));
 
 app.post('/api/categories/:id', async (req, res) => {
