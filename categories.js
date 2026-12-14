@@ -185,12 +185,13 @@ async function createCategory(input, timeZone = homeTimeZone()) {
       rules.byCategory.set(k.kind, { budgetId: newId, skip: false });
     }
 
-    // 3. Where the money comes from.
+    // 3. Where the money comes from. Its split, if any, follows.
     if (takenFrom) {
       await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [
         takenFrom.becomes,
         takenFrom.id,
       ]);
+      await require('./splits').fitShares(client, takenFrom.id, takenFrom.was, takenFrom.becomes);
     }
 
     // 4. Re-file this month's automatically filed charges of those kinds.

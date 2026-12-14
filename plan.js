@@ -4,6 +4,7 @@
 // test-run (dryRun), and applied later once the other approvers agree.
 
 const pool = require('./db');
+const splits = require('./splits');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -19,8 +20,20 @@ async function setBudget(id, newBudget, { dryRun = false } = {}) {
   const { rows } = await pool.query('SELECT category, budget FROM budgets WHERE id = $1', [id]);
   if (rows.length === 0) throw httpError(404, 'No such category');
   if (!dryRun) {
-    const result = await pool.query('UPDATE budgets SET budget = $1 WHERE id = $2', [newBudget, id]);
-    if (result.rowCount === 0) throw httpError(404, 'No such category');
+    // The budget and its split change together.
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [newBudget, id]);
+      if (result.rowCount === 0) throw httpError(404, 'No such category');
+      await splits.fitShares(client, id, Number(rows[0].budget), newBudget);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
   return {
     success: true,
@@ -75,6 +88,9 @@ async function setPlan(input, { dryRun = false } = {}) {
       throw httpError(400, 'Each line needs a category and a whole number of dollars');
     }
     if (l.was !== undefined && !isDollars(l.was)) throw httpError(400, 'was must be whole dollars');
+    if (l.shares !== undefined && (l.shares === null || typeof l.shares !== 'object' || Array.isArray(l.shares))) {
+      throw httpError(400, 'shares must list each person and an amount');
+    }
     if (seen.has(l.id)) throw httpError(400, 'Each category once');
     seen.add(l.id);
   }
@@ -110,7 +126,7 @@ async function setPlan(input, { dryRun = false } = {}) {
       const was = Number(b.budget);
       if (l.was !== undefined && l.was !== was) throw httpError(409, 'Something changed in the meantime');
       delta += l.budget - was;
-      out.push({ id: l.id, category: b.category, was, now: l.budget });
+      out.push({ id: l.id, category: b.category, was, now: l.budget, shares: l.shares });
     }
     let ps = null;
     if (plannedSavings) {
@@ -124,6 +140,10 @@ async function setPlan(input, { dryRun = false } = {}) {
 
     for (const l of out) {
       if (l.now !== l.was) await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [l.now, l.id]);
+      // Its split follows: Shared first, then the shares in proportion, or
+      // the shares chosen by hand (the Split line).
+      l.split = await splits.fitShares(client, l.id, l.was, l.now, l.shares);
+      delete l.shares;
     }
     if (ps && ps.now !== ps.was) {
       await client.query(

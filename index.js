@@ -249,6 +249,51 @@ app.post('/api/plan/change', monthGuard, planRoute('POST /api/plan/change', 'bud
     totalChange: b.totalChange === undefined ? 0 : b.totalChange,
   }), 'Could not save the changes'));
 
+// Route 4c: Splits (splits.js). The Split card on a category's screen; Split
+// this budget / Change split (waits for an OK when others must agree); and a
+// gift from your own share (no OK), with the reaction to it.
+const splits = require('./splits');
+app.get('/api/budgets/:id/split', async (req, res) => {
+  try {
+    const monthsBack = monthsBackFrom(req.query.month);
+    if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
+    res.json(await splits.getCategorySplit(Number(req.params.id), monthsBack));
+  } catch (err) {
+    if (!err.status) console.error('GET /api/budgets/:id/split failed:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Database error' });
+  }
+});
+app.post('/api/budgets/:id/split', monthGuard, planRoute('POST /api/budgets/:id/split', 'split',
+  (req, b) => ({ id: Number(req.params.id), shares: b.shares, remove: b.remove === true }), 'Could not save the split'));
+app.post('/api/budgets/:id/gift', monthGuard, async (req, res) => {
+  try {
+    const b = req.body || {};
+    res.json(await splits.giveGift(Number(req.params.id), req.user && req.user.id, {
+      toUserId: b.toUserId,
+      amount: Math.round(Number(b.amount)),
+    }));
+  } catch (err) {
+    if (!err.status) console.error('POST /api/budgets/:id/gift failed:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not give that' });
+  }
+});
+app.post('/api/gifts/:id/react', async (req, res) => {
+  try {
+    res.json(await splits.react(Number(req.params.id), req.user && req.user.id, (req.body || {}).emoji));
+  } catch (err) {
+    if (!err.status) console.error('POST /api/gifts/:id/react failed:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not send that' });
+  }
+});
+app.post('/api/gifts/:id/seen', async (req, res) => {
+  try {
+    res.json(await splits.giftSeen(Number(req.params.id), req.user && req.user.id));
+  } catch (err) {
+    if (!err.status) console.error('POST /api/gifts/:id/seen failed:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save that' });
+  }
+});
+
 // Fetch new charges from the banks, unless they were fetched recently.
 const { refreshFromBanks } = require('./syncAll');
 

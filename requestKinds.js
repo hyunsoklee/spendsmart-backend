@@ -28,6 +28,7 @@ const savings = require('./savings');
 const monthClose = require('./monthclose');
 const household = require('./household');
 const passes = require('./passes');
+const splits = require('./splits');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -107,7 +108,12 @@ function planPayload(input) {
   const p = input || {};
   const num = (v) => (v === undefined || v === null ? v : Number(v));
   const lines = Array.isArray(p.lines)
-    ? p.lines.map((l) => ({ id: num(l && l.id), budget: num(l && l.budget), ...(l && l.was !== undefined ? { was: num(l.was) } : {}) }))
+    ? p.lines.map((l) => ({
+        id: num(l && l.id),
+        budget: num(l && l.budget),
+        ...(l && l.was !== undefined ? { was: num(l.was) } : {}),
+        ...(l && l.shares && typeof l.shares === 'object' ? { shares: l.shares } : {}),
+      }))
     : p.lines;
   const ps = p.plannedSavings === undefined || p.plannedSavings === null
     ? undefined
@@ -396,7 +402,15 @@ const KINDS = {
     async check(input) {
       const payload = planPayload(input);
       const r = await plan.setPlan(payload, { dryRun: true });
-      const lines = r.lines.map((l) => ({ tag: `category:${l.id}`, name: titleCase(l.category), was: l.was, now: l.now }));
+      // A line whose split changes carries it, for showing: Shared and each person, before and after.
+      const splitChanged = (sp) => sp && (sp.shared.was !== sp.shared.now || sp.people.some((x) => x.was !== x.now));
+      const lines = r.lines.map((l) => ({
+        tag: `category:${l.id}`,
+        name: titleCase(l.category),
+        was: l.was,
+        now: l.now,
+        ...(splitChanged(l.split) && (l.split.people.some((x) => x.was !== x.now)) ? { split: l.split } : {}),
+      }));
       if (r.plannedSavings) lines.push({ tag: 'planned_savings', name: 'Planned savings', ...r.plannedSavings });
       const changed = lines.filter((l) => l.now !== l.was);
       const month = await thisMonthName();
@@ -432,7 +446,12 @@ const KINDS = {
         lines,
         payload: {
           ...payload,
-          lines: r.lines.map((l) => ({ id: l.id, budget: l.now, was: l.was })),
+          lines: r.lines.map((l, i) => ({
+            id: l.id,
+            budget: l.now,
+            was: l.was,
+            ...(payload.lines[i] && payload.lines[i].shares ? { shares: payload.lines[i].shares } : {}),
+          })),
           plannedSavings: r.plannedSavings ? { value: r.plannedSavings.now, was: r.plannedSavings.was } : undefined,
         },
       };
@@ -477,6 +496,29 @@ const KINDS = {
       };
     },
     apply: ({ holderId, until }, userId) => passes.start(holderId, until, userId),
+  },
+
+  // Split this budget, Change split, or no split.
+  // payload: { id, shares: { userId: amount }, remove }
+  split: {
+    async check({ id, shares, remove = false }) {
+      const r = await splits.setShares(id, { shares, remove, dryRun: true });
+      const name = titleCase(r.category);
+      const people = r.people.filter((x) => x.now > 0 || x.was > 0);
+      const hadSplit = r.people.some((x) => x.was > 0) || (await splits.readShares(pool, id)) !== null;
+      const changed = remove ? hadSplit : !hadSplit || r.people.some((x) => x.was !== x.now);
+      return {
+        needsOk: changed,
+        title: remove ? `Remove ${name} split` : hadSplit ? `Change ${name} split` : `Split ${name}`,
+        detail: remove
+          ? `All ${dollars(r.budget)} Shared`
+          : [...people.map((x) => `${x.name} ${dollars(x.now)}`), `Shared ${dollars(r.shared.now)}`].join(' · '),
+        key: `split:${id}`,
+        about: [`category:${id}`],
+        lines: [{ tag: `category:${id}`, name, was: r.budget, now: r.budget, split: { shared: r.shared, people: r.people } }],
+      };
+    },
+    apply: ({ id, shares, remove = false }) => splits.setShares(id, { shares, remove }),
   },
 
   // The home time zone. payload: { timeZone }

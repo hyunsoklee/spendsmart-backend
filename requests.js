@@ -29,6 +29,7 @@
 const pool = require('./db');
 const KINDS = require('./requestKinds');
 const passes = require('./passes');
+const splits = require('./splits');
 
 // Changes a pass lets someone make without an OK.
 const PASS_KINDS = new Set(['budget_plan', 'budget', 'planned_savings']);
@@ -404,6 +405,7 @@ function shape(r) {
 //   yours     this person's own requests, still waiting for someone
 //   declined  this person's requests that were declined, until Got it
 //   passes    { others, mine } (passes.js listFor)
+//   gifts     { received, reactions } (splits.js listGifts)
 async function listRequests(userId) {
   checkUser(userId);
   await tidy();
@@ -416,6 +418,7 @@ async function listRequests(userId) {
     yours: rows.filter((r) => r.status === 'waiting' && r.asked_by === userId).map(shape),
     declined: rows.filter((r) => r.status === 'declined').map(shape),
     passes: await passes.listFor(userId),
+    gifts: await splits.listGifts(userId),
   };
 }
 
