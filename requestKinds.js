@@ -461,11 +461,11 @@ const KINDS = {
           ? `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned spend + save the same`
           : `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned ${totalLine}`;
       } else if (changed.length === 1) {
-        title = `Change ${inSentence(main)} to ${dollars(main.now)}`;
+        title = `Change ${inSentence(main)} from ${dollars(main.was)} to ${dollars(main.now)}`;
         detail = `${r.totalAfter > r.totalBefore ? 'Raises' : 'Lowers'} ${totalLine}`;
       } else if (changed.length === 2 && r.totalAfter === r.totalBefore) {
         const other = rest[0];
-        title = `Change ${inSentence(main)} to ${dollars(main.now)}`;
+        title = `Change ${inSentence(main)} from ${dollars(main.was)} to ${dollars(main.now)}`;
         detail = `${main.now > main.was ? 'From' : 'To'} ${other.name} · ${dollars(other.was)} → ${dollars(other.now)}`;
       } else {
         title = `Change ${month} budgets`;

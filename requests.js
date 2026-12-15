@@ -171,7 +171,91 @@ async function store(kindName, payload, info, userId) {
 async function applyNow(kind, payload, userId) {
   const result = await kind.apply(payload, userId);
   if (kind.removes) await dropAbout(kind.removes(payload));
+  // A pass has just started: the holder's changes already waiting go in with it.
+  if (result && result.pass && Number.isInteger(result.pass.holderId)) {
+    try {
+      await takeIntoPass(result.pass.holderId);
+    } catch (err) {
+      // The pass stands; anything not taken in simply keeps waiting.
+      console.error('Taking waiting changes into a pass failed:', err.message);
+    }
+  }
   return result;
+}
+
+// A change from Adjust budget or Spread is a move by amounts ("Dining +$50
+// from Other"). If one of its budgets has moved since it was asked (often by
+// another change of the same person's approved first), it keeps the same
+// moves from where things stand now, rather than failing as out of date. A
+// month plan sets whole amounts, so it is left as it is (and is dropped if
+// out of date). A move that would leave a budget below $0 is refused later.
+async function rebase(kind, payload) {
+  if (kind !== 'budget_plan' || !payload || payload.plan || !Array.isArray(payload.lines)) return payload;
+  const ids = payload.lines.map((l) => l.id).filter(Number.isInteger);
+  const { rows } = await pool.query('SELECT id, budget FROM budgets WHERE id = ANY($1::int[])', [ids]);
+  const now = Object.fromEntries(rows.map((r) => [r.id, Number(r.budget)]));
+  const lines = payload.lines.map((l) => {
+    const cur = now[l.id];
+    if (cur === undefined || l.was === undefined || l.was === cur) return l;
+    // Hand-chosen shares were for the old amount: the split is fitted again.
+    return { id: l.id, budget: cur + (l.budget - l.was), was: cur };
+  });
+  let plannedSavings = payload.plannedSavings;
+  if (plannedSavings && plannedSavings.was !== undefined) {
+    const { rows: s } = await pool.query('SELECT planned_savings FROM household_settings WHERE id = 1');
+    const cur = Number(s[0].planned_savings);
+    if (plannedSavings.was !== cur) {
+      plannedSavings = { value: cur + (plannedSavings.value - plannedSavings.was), was: cur };
+    }
+  }
+  return { ...payload, lines, plannedSavings };
+}
+
+// When a pass starts (asked for or offered), the holder's own changes to
+// budgets and planned savings that were waiting for an OK are saved as if
+// made with the pass, oldest first, so the others see each one under "Made
+// with Hyunsok's pass" and can Suggest. Each is checked again against today's
+// amounts; one that can no longer be made is dropped, as on approval.
+async function takeIntoPass(holderId) {
+  const pass = await passes.activePass(pool, holderId);
+  if (!pass) return;
+  const { rows } = await pool.query(
+    `SELECT id FROM change_requests
+     WHERE asked_by = $1 AND status = 'waiting' AND kind = ANY($2::text[])
+     ORDER BY created_at, id`,
+    [holderId, [...PASS_KINDS]]
+  );
+  for (const { id } of rows) {
+    const { rows: claimed } = await pool.query(
+      `UPDATE change_requests SET status = 'applying', decided_at = now()
+       WHERE id = $1 AND status = 'waiting' RETURNING kind, payload`,
+      [id]
+    );
+    if (claimed.length === 0) continue; // answered in the meantime
+    const { kind, payload } = claimed[0];
+    try {
+      const info = await KINDS[kind].check(await rebase(kind, payload), holderId);
+      const kept = info.payload || payload;
+      await KINDS[kind].apply(kept, holderId);
+      await pool.query(
+        `UPDATE change_requests
+         SET status = 'approved', decided_at = now(), pass_id = $2,
+             title = $3, detail = $4, lines = $5, payload = $6
+         WHERE id = $1`,
+        [id, pass.id, info.title, info.detail || '', JSON.stringify(info.lines || []), JSON.stringify(kept)]
+      );
+    } catch (err) {
+      if (err.status && err.status < 500) {
+        await pool.query("UPDATE change_requests SET status = 'dropped', decided_at = now() WHERE id = $1", [id]);
+      } else {
+        await pool.query(
+          "UPDATE change_requests SET status = 'waiting', decided_at = NULL WHERE id = $1 AND status = 'applying'",
+          [id]
+        );
+        throw err;
+      }
+    }
+  }
 }
 
 async function dropAbout(tags) {
@@ -199,7 +283,7 @@ async function finishIfAgreed(id) {
   const { kind, payload, asked_by: askedBy } = rows[0];
   try {
     if (!KINDS[kind]) throw httpError(400, 'This kind of change is no longer made');
-    await applyNow(KINDS[kind], payload, askedBy);
+    await applyNow(KINDS[kind], await rebase(kind, payload), askedBy);
     await pool.query("UPDATE change_requests SET status = 'approved', decided_at = now() WHERE id = $1", [id]);
     return 'approved';
   } catch (err) {
@@ -345,6 +429,7 @@ async function tidy({ finish = true } = {}) {
      WHERE u.id = r.asked_by AND r.status = 'waiting'
        AND (u.left_at IS NOT NULL OR u.role <> 'approver')`
   );
+  await refreshWaiting();
   if (!finish) return;
   const { rows } = await pool.query(
     `SELECT r.id FROM change_requests r WHERE r.status = 'waiting' AND NOT EXISTS (${NOT_YET_AGREED})`
@@ -354,6 +439,47 @@ async function tidy({ finish = true } = {}) {
       await finishIfAgreed(r.id);
     } catch (err) {
       console.error(`Applying request ${r.id} failed:`, err.message);
+    }
+  }
+}
+
+// Waiting budget changes are checked again against today's budgets, so what
+// the card says is what approving would do: a move made from amounts that
+// have since changed shows (and makes) the same move from where things stand
+// now (rebase); one that could no longer be made, such as a budget going
+// below $0 or an out-of-date month plan, is dropped and leaves the lists.
+// JSON with keys in a fixed order, to compare with what the database gives back.
+const canon = (v) =>
+  Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`
+  : JSON.stringify(v);
+
+async function refreshWaiting() {
+  const { rows } = await pool.query(
+    `SELECT id, kind, payload, asked_by, title, detail, lines FROM change_requests
+     WHERE status = 'waiting' AND kind = 'budget_plan'`
+  );
+  for (const r of rows) {
+    try {
+      const info = await KINDS[r.kind].check(await rebase(r.kind, r.payload), r.asked_by);
+      if (info.needsOk === false) throw httpError(400, 'Nothing would change');
+      const lines = JSON.stringify(info.lines || []);
+      if (info.title !== r.title || (info.detail || '') !== r.detail || canon(info.lines || []) !== canon(r.lines || [])) {
+        await pool.query(
+          `UPDATE change_requests SET title = $2, detail = $3, lines = $4, payload = $5
+           WHERE id = $1 AND status = 'waiting'`,
+          [r.id, info.title, info.detail || '', lines, JSON.stringify(info.payload || r.payload)]
+        );
+      }
+    } catch (err) {
+      if (err.status && err.status < 500) {
+        await pool.query(
+          "UPDATE change_requests SET status = 'dropped', decided_at = now() WHERE id = $1 AND status = 'waiting'",
+          [r.id]
+        );
+      } else {
+        console.error(`Checking request ${r.id} again failed:`, err.message);
+      }
     }
   }
 }
