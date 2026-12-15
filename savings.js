@@ -53,7 +53,7 @@ async function inTransaction(dryRun, work) {
 async function readTargets(db, where = '', params = []) {
   const { rows } = await db.query(
     `SELECT t.id, t.name, t.goal_cents, t.budget_id, t.is_flex, t.monthly_cents,
-            b.category, b.icon,
+            b.category, b.icon, t.icon AS own_icon,
             COALESCE(SUM(l.amount_cents), 0)::int AS saved_cents,
             -- how much it changed since last month ended (home time zone)
             COALESCE(SUM(l.amount_cents) FILTER (
@@ -118,6 +118,12 @@ function notFlex(target, what) {
 }
 
 // Each month: an optional amount; null means none.
+// A target's own icon: an icon's name, or null for the neutral goal icon.
+function checkIcon(icon) {
+  if (icon === null) return;
+  if (typeof icon !== 'string' || !/^[a-z][a-z-]{0,29}$/.test(icon)) throw httpError(400, 'Unknown icon');
+}
+
 function checkMonthly(value) {
   if (value === null) return null;
   return checkCents(value, 'The amount each month');
@@ -127,19 +133,20 @@ async function listTargets() {
   return { targets: await readTargets(pool) };
 }
 
-async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, monthlyCents = null, userId = null, dryRun = false } = {}) {
+async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, monthlyCents = null, icon = null, userId = null, dryRun = false } = {}) {
   const cleaned = cleanName(name);
   checkCents(goalCents, 'The amount aimed for');
   checkCents(savedCents, 'The amount set aside');
   checkMonthly(monthlyCents);
+  checkIcon(icon);
 
   return inTransaction(dryRun, async (client) => {
     await checkNameFree(client, cleaned);
     await checkBudget(client, budgetId);
 
     const { rows } = await client.query(
-      'INSERT INTO savings_targets (name, goal_cents, budget_id, monthly_cents) VALUES ($1, $2, $3, $4) RETURNING id',
-      [cleaned, goalCents, budgetId, monthlyCents]
+      'INSERT INTO savings_targets (name, goal_cents, budget_id, monthly_cents, icon) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [cleaned, goalCents, budgetId, monthlyCents, icon]
     );
     const id = rows[0].id;
 
@@ -150,11 +157,13 @@ async function createTarget({ name, goalCents, savedCents = 0, budgetId = null, 
   });
 }
 
-// Changes only what is sent. budgetId: null takes the target off its category.
-async function updateTarget(id, { name, goalCents, budgetId, monthlyCents, dryRun = false } = {}) {
+// Changes only what is sent. budgetId: null takes the target off its category;
+// it then keeps that category's icon as its own, unless an icon is sent.
+async function updateTarget(id, { name, goalCents, budgetId, monthlyCents, icon, dryRun = false } = {}) {
   return inTransaction(dryRun, async (client) => {
     await lockTarget(client, id);
-    notFlex(await readTarget(client, id), 'be edited');
+    const before = await readTarget(client, id);
+    notFlex(before, 'be edited');
 
     if (name !== undefined) {
       const cleaned = cleanName(name);
@@ -168,6 +177,13 @@ async function updateTarget(id, { name, goalCents, budgetId, monthlyCents, dryRu
     if (budgetId !== undefined) {
       await checkBudget(client, budgetId);
       await client.query('UPDATE savings_targets SET budget_id = $1 WHERE id = $2', [budgetId, id]);
+      if (budgetId === null && before.budget_id !== null && icon === undefined && !before.own_icon && before.icon) {
+        await client.query('UPDATE savings_targets SET icon = $1 WHERE id = $2', [before.icon, id]);
+      }
+    }
+    if (icon !== undefined) {
+      checkIcon(icon);
+      await client.query('UPDATE savings_targets SET icon = $1 WHERE id = $2', [icon, id]);
     }
     if (monthlyCents !== undefined) {
       checkMonthly(monthlyCents);

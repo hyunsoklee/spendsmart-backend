@@ -433,6 +433,7 @@ app.post('/api/savings/targets', planRoute('POST /api/savings/targets', 'new_tar
     savedCents: b.savedCents === undefined ? 0 : b.savedCents,
     budgetId: b.budgetId === undefined ? null : b.budgetId,
     monthlyCents: b.monthlyCents === undefined ? null : b.monthlyCents,
+    icon: b.icon === undefined ? null : b.icon,
   })));
 
 // Editing a target: its name and category save straight away; its goal and
@@ -444,6 +445,7 @@ app.post('/api/savings/targets/:id', async (req, res) => {
     const free = {};
     if (b.name !== undefined) free.name = b.name;
     if (b.budgetId !== undefined) free.budgetId = b.budgetId;
+    if (b.icon !== undefined) free.icon = b.icon;
     const planned = {};
     if (b.goalCents !== undefined) planned.goalCents = b.goalCents;
     if (b.monthlyCents !== undefined) planned.monthlyCents = b.monthlyCents;
