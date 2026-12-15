@@ -198,7 +198,19 @@ async function listFor(userId) {
       endedDay: m.running || !m.ended_on ? null : shortDay(m.ended_on),
     };
   }
-  return { others: shown, mine: my };
+  // Who this person could offer a pass to ("Let Hyunsok adjust for a few days"):
+  // the other approvers, while this person's own OK counts and theirs is not running.
+  const { rows: offer } = await pool.query(
+    `SELECT h.id, h.name FROM users h
+     CROSS JOIN household_settings s
+     WHERE s.id = 1 AND h.id <> $1 AND h.role = 'approver' AND h.left_at IS NULL AND h.email IS NOT NULL
+       AND EXISTS (SELECT 1 FROM users w WHERE w.id = $1 AND ${COUNTS})
+       AND NOT EXISTS (SELECT 1 FROM passes p WHERE p.holder_id = h.id AND p.ended_at IS NULL
+                         AND (now() AT TIME ZONE s.time_zone)::date <= p.until_day)
+     ORDER BY h.id`,
+    [userId]
+  );
+  return { others: shown, mine: my, canOffer: offer.map((h) => ({ id: h.id, name: h.name })) };
 }
 
 module.exports = { today, shortDay, checkUntil, activePass, start, end, markSeen, listFor, FIRST_DAYS };
