@@ -527,6 +527,9 @@ app.post('/api/requests/:id/seen',
   savingsRoute('POST /api/requests/:id/seen', (req) => requests.markSeen(requestId(req), who(req))));
 
 // What a target was used for
+app.get('/api/savings/targets/:id/activity', closeFirst,
+  savingsRoute('GET /api/savings/targets/:id/activity', (req) => savings.listActivity(targetId(req))));
+
 app.get('/api/savings/targets/:id/uses',
   savingsRoute('GET /api/savings/targets/:id/uses', (req) => savings.listUses(targetId(req))));
 

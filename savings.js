@@ -54,7 +54,11 @@ async function readTargets(db, where = '', params = []) {
   const { rows } = await db.query(
     `SELECT t.id, t.name, t.goal_cents, t.budget_id, t.is_flex, t.monthly_cents,
             b.category, b.icon,
-            COALESCE(SUM(l.amount_cents), 0)::int AS saved_cents
+            COALESCE(SUM(l.amount_cents), 0)::int AS saved_cents,
+            -- how much it changed since last month ended (home time zone)
+            COALESCE(SUM(l.amount_cents) FILTER (
+              WHERE l.created_at >= (current_budget_month()::timestamp AT TIME ZONE household_time_zone())
+            ), 0)::int AS month_change_cents
      FROM savings_targets t
      LEFT JOIN budgets b ON b.id = t.budget_id
      LEFT JOIN savings_lines l ON l.target_id = t.id
@@ -310,7 +314,58 @@ async function listUses(targetId) {
   return { uses: rows };
 }
 
+// Everything that changed a target's savings, newest first, each with what
+// to call it: a month's savings (or covering a month's overspending), a move
+// to or from another target, a charge it paid for, or an amount set by hand.
+// Dates are the home time zone's; a charge's is the charge's own date.
+async function listActivity(targetId) {
+  const id = checkId(targetId);
+  await readTarget(pool, id); // 404 if it does not exist
+  const { rows } = await pool.query(
+    `SELECT l.id, l.kind, l.amount_cents::int AS cents,
+            to_char(l.month, 'FMMonth') AS month_name,
+            to_char(COALESCE(t.date, (l.created_at AT TIME ZONE household_time_zone())::date), 'YYYY-MM-DD') AS date,
+            CASE WHEN l.kind = 'charge' AND t.id IS NULL THEN 'A removed charge'
+                 WHEN l.kind = 'charge' THEN COALESCE(t.merchant_name, t.raw_description, 'Unknown') END AS merchant,
+            b.category AS charge_category,
+            other.name AS other_name
+     FROM savings_lines l
+     LEFT JOIN transactions t ON t.id = l.transaction_id
+     LEFT JOIN budgets b ON b.id = t.category_id
+     -- a move is two lines written together: the other half names the other place
+     LEFT JOIN LATERAL (
+       SELECT o.name FROM savings_lines m JOIN savings_targets o ON o.id = m.target_id
+       WHERE l.kind = 'move' AND m.kind = 'move' AND m.created_at = l.created_at
+         AND m.target_id <> l.target_id AND m.amount_cents = -l.amount_cents
+       ORDER BY abs(m.id - l.id) LIMIT 1
+     ) other ON true
+     WHERE l.target_id = $1 AND l.amount_cents <> 0
+     ORDER BY l.created_at DESC, l.id DESC
+     LIMIT 200`,
+    [id]
+  );
+  const label = (r) => {
+    if (r.kind === 'month') return r.cents > 0 ? `${r.month_name}'s savings` : `Covered ${r.month_name}'s overspending`;
+    if (r.kind === 'move') {
+      const place = r.other_name || 'another target';
+      return r.cents > 0 ? `Moved from ${place}` : `Moved to ${place}`;
+    }
+    if (r.kind === 'charge') return r.cents < 0 ? `Used for ${r.merchant}` : `Back from ${r.merchant}`;
+    return r.cents > 0 ? 'Set aside by hand' : 'Taken out by hand';
+  };
+  return {
+    activity: rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      cents: r.cents,
+      date: r.date,
+      label: label(r),
+      category: r.kind === 'charge' ? r.charge_category : null,
+    })),
+  };
+}
+
 module.exports = {
   listTargets, createTarget, updateTarget, setAmount, removeTarget,
-  moveSavings, useForCharge, listUses, NAME_MAX,
+  moveSavings, useForCharge, listUses, listActivity, NAME_MAX,
 };
