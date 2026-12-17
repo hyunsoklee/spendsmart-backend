@@ -505,6 +505,17 @@ const KINDS = {
         about: [],
       };
     },
+    // Checked again while waiting: asking is limited to the first 3 days, but
+    // agreeing later is fine as long as the day has not passed.
+    async recheck({ until }) {
+      const u = await passes.checkUntil(until);
+      return {
+        title: `Adjust ${u.monthName} budgets and savings until ${u.day}`,
+        detail: '',
+        key: 'pass',
+        about: [],
+      };
+    },
     apply: ({ until }, userId) => passes.start(userId, until, null),
   },
 

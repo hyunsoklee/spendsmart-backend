@@ -173,6 +173,8 @@ async function createCategory(input, timeZone = homeTimeZone()) {
       const source = existing.find((b) => b.id === takenFromId);
       if (!source) throw httpError(400, 'Unknown category to take from');
       const was = Number(source.budget);
+      // A single source gives the whole amount, and cannot give more than it has.
+      if (sourceBecomes === undefined && budget > was) throw httpError(400, `${source.category} has only $${was}`);
       const becomes = sourceBecomes !== undefined ? sourceBecomes : Math.max(0, was - budget);
       if (becomes > was) {
         throw httpError(400, 'sourceBecomes cannot be more than that category has today');
