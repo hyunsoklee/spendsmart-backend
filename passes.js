@@ -150,10 +150,13 @@ async function listFor(userId) {
   for (const p of others) {
     // A change stops showing here once this person has asked about its item
     // since (a Suggest, waiting or decided): that request takes over. If they
-    // cancel it, the change shows again.
+    // cancel it, the change shows again. One about a category since removed
+    // goes too (there is nothing left to suggest on).
     const { rows: changes } = await pool.query(
       `SELECT c.id, c.title, c.lines FROM change_requests c
        WHERE c.pass_id = $1 AND c.status = 'approved'
+         AND (c.payload->>'main' IS NULL OR c.payload->>'main' = 'planned_savings'
+              OR EXISTS (SELECT 1 FROM budgets b WHERE b.id::text = c.payload->>'main'))
          AND NOT EXISTS (
            SELECT 1 FROM change_requests s
            WHERE s.asked_by = $2 AND s.status <> 'cancelled' AND s.created_at > c.decided_at
