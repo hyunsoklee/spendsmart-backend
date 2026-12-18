@@ -496,6 +496,9 @@ async function counter(id, userId, body = {}) {
       asked: Object.fromEntries((r.lines || []).map((l) => [l.tag, l.now])),
       counterOf: id,
     };
+  } else if (r.kind === 'split') {
+    kindName = 'split';
+    payload = { id: r.payload.id, shares: body.shares, asked: r.payload.shares, counterOf: id };
   } else if (r.kind === 'pass') {
     kindName = 'pass_grant';
     payload = { holderId: r.asked_by, until: body.until, suggested: true, asked: r.payload.until, counterOf: id };

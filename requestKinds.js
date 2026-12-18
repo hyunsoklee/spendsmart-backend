@@ -546,7 +546,10 @@ const KINDS = {
   // Split this budget, Change split, or no split.
   // payload: { id, shares: { userId: amount }, remove }
   split: {
-    async check({ id, shares, remove = false }) {
+    // payload may also carry, on a split sent back with changes (counter):
+    //   asked      the shares first asked for, by user id
+    //   counterOf  the request it answers
+    async check({ id, shares, remove = false, counterOf }) {
       const r = await splits.setShares(id, { shares, remove, dryRun: true });
       const name = titleCase(r.category);
       const people = r.people.filter((x) => x.now > 0 || x.was > 0);
@@ -556,10 +559,18 @@ const KINDS = {
       const net = await splits.giftNet(pool, id);
       return {
         needsOk: changed,
-        title: remove ? `Remove ${name} split` : hadSplit ? `Change ${name} split` : `Split ${name}`,
+        // Sent back with changes it reads "Hwayeon suggests a Dining split".
+        title: remove
+          ? `Remove ${name} split`
+          : Number.isInteger(counterOf)
+          ? `${name} split`
+          : hadSplit
+          ? `Change ${name} split`
+          : `Split ${name}`,
+        // Shared first, as in the Split row of Adjust budget.
         detail: remove
           ? `All ${dollars(r.budget)} Shared`
-          : [...people.map((x) => `${x.name} ${dollars(x.now + (net[x.userId] || 0))}`), `Shared ${dollars(r.shared.now)}`].join(' · '),
+          : [`Shared ${dollars(r.shared.now)}`, ...people.map((x) => `${x.name} ${dollars(x.now + (net[x.userId] || 0))}`)].join(' · '),
         key: `split:${id}`,
         about: [`category:${id}`],
         lines: [{ tag: `category:${id}`, name, was: r.budget, now: r.budget, split: { shared: r.shared, people: r.people } }],
