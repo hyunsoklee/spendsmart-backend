@@ -148,10 +148,20 @@ async function listFor(userId) {
   );
   const shown = [];
   for (const p of others) {
+    // A change stops showing here once this person has asked about its item
+    // since (a Suggest, waiting or decided): that request takes over. If they
+    // cancel it, the change shows again.
     const { rows: changes } = await pool.query(
-      `SELECT id, title, lines FROM change_requests
-       WHERE pass_id = $1 AND status = 'approved' ORDER BY created_at, id`,
-      [p.id]
+      `SELECT c.id, c.title, c.lines FROM change_requests c
+       WHERE c.pass_id = $1 AND c.status = 'approved'
+         AND NOT EXISTS (
+           SELECT 1 FROM change_requests s
+           WHERE s.asked_by = $2 AND s.status <> 'cancelled' AND s.created_at > c.decided_at
+             AND s.lines @> jsonb_build_array(jsonb_build_object('tag',
+                   CASE WHEN c.payload->>'main' = 'planned_savings' THEN 'planned_savings'
+                        ELSE 'category:' || (c.payload->>'main') END)))
+       ORDER BY c.created_at, c.id`,
+      [p.id, userId]
     );
     if (!p.running && changes.length === 0) continue; // ended with nothing to look at
     shown.push({
