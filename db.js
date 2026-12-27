@@ -13,4 +13,8 @@ const pool = new Pool({
   port: parseInt(process.env.DB_PORT, 10) || 5432,
 });
 
+// Postgres restarts now and then, for example after an update. Without this,
+// a waiting connection that closes would stop the whole backend.
+pool.on('error', (err) => console.error('A database connection closed:', err.message));
+
 module.exports = pool;

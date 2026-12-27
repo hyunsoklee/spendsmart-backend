@@ -1,29 +1,31 @@
 // linkRoutes.js
-// The link page and its routes. Served only to this Mac:
-// the app has no logins yet, so nothing else on the network may reach these.
+// The link page and its routes. Served only to the machine Sprinkles runs on.
+// On the Mac that is http://localhost:3000/link. On the server it has a door of
+// its own (LINK_PORT), reached from the Mac through ssh and never from the internet.
 
 const express = require('express');
 const path = require('path');
 const linking = require('./linking');
+const { isLocal, wasPassedOn } = require('./serverMode');
 
 const router = express.Router();
 
-const LOCAL_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/;
 
-function thisMacOnly(req, res, next) {
+function thisMachineOnly(req, res, next) {
   const host = req.headers.host || '';
   const origin = req.headers.origin;
 
-  const fromThisMac = LOCAL_ADDRESSES.has(req.socket.remoteAddress);
+  // Behind an HTTPS front every visitor looks local, so anything it passed on is refused.
+  const fromHere = isLocal(req.socket.remoteAddress) && !wasPassedOn(req);
   const askedForLocalhost = LOCAL_HOST.test(host);
   // A browser sends Origin on POSTs. It must be this same page, not another site.
   const fromThisPage = !origin || origin === `http://${host}`;
 
-  if (!fromThisMac || !askedForLocalhost || !fromThisPage) {
+  if (!fromHere || !askedForLocalhost || !fromThisPage) {
     return res
       .status(403)
-      .send('This page is only available on the Mac running Sprinkles, at http://localhost.');
+      .send('This page is only available on the computer running Sprinkles.');
   }
   next();
 }
@@ -44,7 +46,7 @@ function toId(value) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-router.use(['/link', '/api/link'], thisMacOnly);
+router.use(['/link', '/api/link'], thisMachineOnly);
 
 router.get('/link', (req, res) => {
   // Never let the browser keep an old copy of this page.

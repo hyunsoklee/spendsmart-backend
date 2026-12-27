@@ -1,7 +1,7 @@
 // apiKey.js
 // Only callers that send the shared key are answered.
 // The key is APP_API_KEY in .env. The phone app sends it with every request.
-// The link page is skipped here because it has its own guard: this Mac only.
+// The link page is skipped here because it has its own guard: this machine only.
 
 require('dotenv').config();
 const crypto = require('crypto');

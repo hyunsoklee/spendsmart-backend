@@ -75,7 +75,8 @@ async function getSetup(timeZone = homeTimeZone()) {
 }
 
 // Saves planned savings and every budget in the list together.
-// If anything is invalid, nothing is saved.
+// If anything is invalid, nothing is saved. First use only: afterwards changes go
+// through the plan, where the other approvers are asked.
 async function saveSetup(input, timeZone = homeTimeZone()) {
   const { plannedSavings, budgets } = input || {};
 
@@ -94,6 +95,11 @@ async function saveSetup(input, timeZone = homeTimeZone()) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    const done = await client.query('SELECT setup_completed_at FROM household_settings WHERE id = 1 FOR UPDATE');
+    if (done.rows[0] && done.rows[0].setup_completed_at !== null) {
+      throw httpError(409, 'Setup is already done');
+    }
 
     for (const b of budgets) {
       const res = await client.query('UPDATE budgets SET budget = $1 WHERE id = $2', [b.budget, b.id]);

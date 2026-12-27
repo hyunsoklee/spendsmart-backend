@@ -1,15 +1,17 @@
 // Import Express and PostgreSQL
 require('dotenv').config();
 const express = require('express');
+const { onServer, host, port, linkPort, trustProxy } = require('./serverMode');
+const { logProblem } = require('./log');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-
-// Middleware
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', trustProxy);
 
 // Only callers that send the shared key are answered (see apiKey.js).
+// This comes first, so nothing else about a stranger's request is even read.
 app.use('/api', require('./apiKey'));
+app.use(express.json());
 
 // Accounts (authRoutes.js). Creating an account, signing in and joining come
 // first, so an old key on the phone never blocks them. Then the phone's key
@@ -36,7 +38,7 @@ function planRoute(label, kind, payloadOf, failMessage = 'Could not save that') 
       if (out.waiting) return res.status(202).json({ waiting: true, request: out.request });
       res.json(out.result);
     } catch (err) {
-      if (!err.status) console.error(`${label} failed:`, err);
+      if (!err.status) logProblem(`${label} failed`, err);
       res.status(err.status || 500).json({ error: err.status ? err.message : failMessage });
     }
   };
@@ -48,7 +50,7 @@ async function closeFirst(req, res, next) {
   try {
     await monthClose.closeDueMonths();
   } catch (err) {
-    console.error('Closing months failed:', err);
+    logProblem('Closing months failed', err);
   }
   next();
 }
@@ -56,21 +58,18 @@ const { retagTransaction } = require('./retag');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
 
-// The link page and its routes (this Mac only).
-app.use(require('./linkRoutes'));
+// The link page and its routes. On the Mac they are part of this app. On the
+// server they are not: they get a door of their own, at the bottom of this file.
+if (!onServer) app.use(require('./linkRoutes'));
 
 // Test database connection
-pool.connect((err) => {
-  if (err) {
-    console.error('Database connection error:', err);
-  } else {
-    console.log('✅ Connected to PostgreSQL database!');
-  }
-});
+pool.query('SELECT 1')
+  .then(() => console.log('✅ Connected to PostgreSQL database!'))
+  .catch((err) => logProblem('Database connection error', err));
 
-// Route 1: Home
+// Route 1: Home. Says nothing about what this is.
 app.get('/', (req, res) => {
-  res.send('SpendSmart API is running! 🚀');
+  res.send('OK');
 });
 
 // Route 2: Get budgets, with spent calculated from this month's transactions
@@ -82,7 +81,7 @@ app.get('/api/budgets', async (req, res) => {
 
     res.json(budgets);
   } catch (error) {
-    console.error('GET /api/budgets failed:', error);
+    logProblem('GET /api/budgets failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -106,7 +105,7 @@ app.get('/api/summary', async (req, res) => {
       percentageUsed,
     });
   } catch (error) {
-    console.error('GET /api/summary failed:', error);
+    logProblem('GET /api/summary failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -116,7 +115,7 @@ app.get('/api/savings/months', closeFirst, async (req, res) => {
   try {
     res.json(await getSavingsMonths());
   } catch (error) {
-    console.error('GET /api/savings/months failed:', error);
+    logProblem('GET /api/savings/months failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -126,7 +125,7 @@ app.get('/api/months', closeFirst, async (req, res) => {
   try {
     res.json(await getMonths());
   } catch (error) {
-    console.error('GET /api/months failed:', error);
+    logProblem('GET /api/months failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -144,7 +143,7 @@ app.get('/api/budgets/:id/transactions', async (req, res) => {
     const transactions = await getCategoryTransactions(budgetId, undefined, monthsBack);
     res.json(transactions);
   } catch (error) {
-    console.error('GET /api/budgets/:id/transactions failed:', error);
+    logProblem('GET /api/budgets/:id/transactions failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -170,7 +169,7 @@ app.post('/api/transactions/:id/category', async (req, res) => {
     if (error.status) {
       return res.status(error.status).json({ error: error.message });
     }
-    console.error('POST /api/transactions/:id/category failed:', error);
+    logProblem('POST /api/transactions/:id/category failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -195,7 +194,7 @@ app.post('/api/transactions/:id/split', async (req, res) => {
     if (error.status) {
       return res.status(error.status).json({ error: error.message });
     }
-    console.error('POST /api/transactions/:id/split failed:', error);
+    logProblem('POST /api/transactions/:id/split failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -205,7 +204,7 @@ app.get('/api/users', async (req, res) => {
   try {
     res.json(await listUsers());
   } catch (error) {
-    console.error('GET /api/users failed:', error);
+    logProblem('GET /api/users failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -215,7 +214,7 @@ app.get('/api/setup', async (req, res) => {
   try {
     res.json(await getSetup());
   } catch (error) {
-    console.error('GET /api/setup failed:', error);
+    logProblem('GET /api/setup failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -228,7 +227,7 @@ app.post('/api/setup', async (req, res) => {
     if (error.status) {
       return res.status(error.status).json({ error: error.message });
     }
-    console.error('POST /api/setup failed:', error);
+    logProblem('POST /api/setup failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -259,7 +258,7 @@ app.get('/api/budgets/:id/split', async (req, res) => {
     if (monthsBack === null) return res.status(400).json({ error: 'Invalid month' });
     res.json(await splits.getCategorySplit(Number(req.params.id), monthsBack));
   } catch (err) {
-    if (!err.status) console.error('GET /api/budgets/:id/split failed:', err);
+    if (!err.status) logProblem('GET /api/budgets/:id/split failed', err);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Database error' });
   }
 });
@@ -273,7 +272,7 @@ app.post('/api/budgets/:id/gift', monthGuard, async (req, res) => {
       amount: Math.round(Number(b.amount)),
     }));
   } catch (err) {
-    if (!err.status) console.error('POST /api/budgets/:id/gift failed:', err);
+    if (!err.status) logProblem('POST /api/budgets/:id/gift failed', err);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not give that' });
   }
 });
@@ -281,7 +280,7 @@ app.post('/api/gifts/:id/react', async (req, res) => {
   try {
     res.json(await splits.react(Number(req.params.id), req.user && req.user.id, (req.body || {}).emoji));
   } catch (err) {
-    if (!err.status) console.error('POST /api/gifts/:id/react failed:', err);
+    if (!err.status) logProblem('POST /api/gifts/:id/react failed', err);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not send that' });
   }
 });
@@ -289,7 +288,7 @@ app.post('/api/gifts/:id/seen', async (req, res) => {
   try {
     res.json(await splits.giftSeen(Number(req.params.id), req.user && req.user.id));
   } catch (err) {
-    if (!err.status) console.error('POST /api/gifts/:id/seen failed:', err);
+    if (!err.status) logProblem('POST /api/gifts/:id/seen failed', err);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save that' });
   }
 });
@@ -414,7 +413,7 @@ function savingsRoute(label, work) {
     try {
       res.json(await work(req));
     } catch (err) {
-      if (!err.status) console.error(`${label} failed:`, err);
+      if (!err.status) logProblem(`${label} failed`, err);
       res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save that' });
     }
   };
@@ -460,7 +459,7 @@ app.post('/api/savings/targets/:id', async (req, res) => {
     }
     res.json(result || (await savings.updateTarget(id, { dryRun: true })));
   } catch (err) {
-    if (!err.status) console.error('POST /api/savings/targets/:id failed:', err);
+    if (!err.status) logProblem('POST /api/savings/targets/:id failed', err);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not save that' });
   }
 });
@@ -554,11 +553,41 @@ app.get('/api/health', (req, res) => {
 
 // Close any month whose time has come: now, and every hour.
 const closeNow = () =>
-  monthClose.closeDueMonths().catch((err) => console.error('Closing months failed:', err));
+  monthClose.closeDueMonths().catch((err) => logProblem('Closing months failed', err));
 closeNow();
 setInterval(closeNow, 60 * 60 * 1000);
 
+// Anything not answered above.
+function notFound(req, res) {
+  res.status(404).json({ error: 'Not found' });
+}
+
+// Anything that went wrong before a route could answer, such as a request that
+// could not be read. Its message can repeat what was sent, so it is not logged.
+function lastResort(err, req, res, next) {
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) logProblem(`${req.method} failed`, err);
+  if (res.headersSent) return next(err);
+  res.status(status).json({ error: status === 500 ? 'Something went wrong' : 'That request could not be read' });
+}
+
+app.use(notFound);
+app.use(lastResort);
+
 // Start server
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`SpendSmart API running at http://localhost:${PORT}`);
+app.listen(port, host, () => {
+  console.log(`Sprinkles is running at http://localhost:${port}`);
 });
+
+// On the server: the link page's own door, open only to the machine itself.
+if (onServer) {
+  const linkApp = express();
+  linkApp.disable('x-powered-by');
+  linkApp.use(express.json());
+  linkApp.use(require('./linkRoutes'));
+  linkApp.use(notFound);
+  linkApp.use(lastResort);
+  linkApp.listen(linkPort, '127.0.0.1', () => {
+    console.log(`The link page is at http://localhost:${linkPort}/link (through ssh only)`);
+  });
+}

@@ -26,10 +26,13 @@ const PASSWORD_MAX = 200;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 6;
 
-// Wrong tries: at most 10 in 15 minutes, per kind and per address.
+// Wrong tries: at most 10 in 15 minutes, per kind and per address. A try is
+// counted before it is checked, so many at once cannot slip past the limit.
 const TRY_WINDOW_MS = 15 * 60 * 1000;
 const TRY_LIMIT = 10;
 const failures = new Map();
+
+const HAS_ACCOUNT = 'This household already has an account. Sign in, or join with a code.';
 
 function httpError(status, message, code = null) {
   const err = new Error(message);
@@ -137,21 +140,33 @@ function triesKey(kind, who) {
   return `${kind}:${who || 'unknown'}`;
 }
 
-function checkTries(kind, who) {
-  const entry = failures.get(triesKey(kind, who));
-  if (entry && Date.now() - entry.first < TRY_WINDOW_MS && entry.count >= TRY_LIMIT) {
-    throw httpError(429, 'Too many tries. Try again in 15 minutes.');
+// Forget entries whose 15 minutes are over, so the list cannot keep growing.
+function forgetOldTries() {
+  const now = Date.now();
+  for (const [key, entry] of failures) {
+    if (now - entry.first >= TRY_WINDOW_MS) failures.delete(key);
   }
 }
 
-function addFailure(kind, who) {
+function takeTry(kind, who) {
+  if (failures.size > 1000) forgetOldTries();
   const key = triesKey(kind, who);
   const entry = failures.get(key);
   if (!entry || Date.now() - entry.first >= TRY_WINDOW_MS) {
     failures.set(key, { first: Date.now(), count: 1 });
-  } else {
-    entry.count += 1;
+    return;
   }
+  if (entry.count >= TRY_LIMIT) throw httpError(429, 'Too many tries. Try again in 15 minutes.');
+  entry.count += 1;
+}
+
+// The try was not a wrong one after all.
+function giveTryBack(kind, who) {
+  const key = triesKey(kind, who);
+  const entry = failures.get(key);
+  if (!entry) return;
+  entry.count -= 1;
+  if (entry.count <= 0) failures.delete(key);
 }
 
 function clearFailures(kind, who) {
@@ -169,12 +184,16 @@ function publicUser(row) {
 async function createAccount({ name, email, password, dryRun = false } = {}) {
   const cleanedName = cleanName(name);
   const cleanedEmail = cleanEmail(email);
-  const hash = await hashPassword(checkPassword(password));
+  checkPassword(password);
+  // Checked first, so this cannot be used to keep the backend busy hashing.
+  const { rows: already } = await pool.query('SELECT 1 FROM users WHERE email IS NOT NULL LIMIT 1');
+  if (already.length) throw httpError(409, HAS_ACCOUNT);
+  const hash = await hashPassword(password);
 
   return inTransaction(dryRun, async (db) => {
     const { rows: taken } = await db.query('SELECT 1 FROM users WHERE email IS NOT NULL LIMIT 1');
     if (taken.length) {
-      throw httpError(409, 'This household already has an account. Sign in, or join with a code.');
+      throw httpError(409, HAS_ACCOUNT);
     }
     const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: 'approver' });
     const key = await startSession(db, user.id);
@@ -205,7 +224,7 @@ async function claimPerson(db, { name, email, hash, role }) {
 }
 
 async function signIn({ email, password, from } = {}) {
-  checkTries('signin', from);
+  takeTry('signin', from);
   let cleanedEmail = null;
   try { cleanedEmail = cleanEmail(email); } catch (_) { /* treated as a wrong try below */ }
 
@@ -219,10 +238,7 @@ async function signIn({ email, password, from } = {}) {
     ? await verifyPassword(password, rows[0].password_hash)
     : await checkUnknown(password);
 
-  if (!ok) {
-    addFailure('signin', from);
-    throw httpError(401, 'Email or password does not match');
-  }
+  if (!ok) throw httpError(401, 'Email or password does not match');
   clearFailures('signin', from);
   const key = await startSession(pool, rows[0].id);
   return { user: publicUser(rows[0]), key };
@@ -230,33 +246,41 @@ async function signIn({ email, password, from } = {}) {
 
 // Joining with an invite code. The role comes from the invite.
 async function join({ code, name, email, password, from, dryRun = false } = {}) {
-  checkTries('join', from);
   const cleanedCode = cleanCode(code);
   const cleanedName = cleanName(name);
   const cleanedEmail = cleanEmail(email);
-  const hash = await hashPassword(checkPassword(password));
+  checkPassword(password);
+  takeTry('join', from);
+  let wrongCode = false;
 
-  return inTransaction(dryRun, async (db) => {
-    const { rows: invites } = cleanedCode.length === CODE_LENGTH
-      ? await db.query(
-          `SELECT i.id, i.role FROM invites i
-           JOIN users u ON u.id = i.created_by AND u.left_at IS NULL
-           WHERE i.code = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL AND i.expires_at > now()
-           FOR UPDATE OF i`,
-          [cleanedCode]
-        )
-      : { rows: [] };
-    if (!invites.length) {
-      addFailure('join', from);
-      throw httpError(404, 'That code does not work. Ask for a new one.');
-    }
-    const invite = invites[0];
-    const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: invite.role });
-    await db.query('UPDATE invites SET used_by = $1, used_at = now() WHERE id = $2', [user.id, invite.id]);
-    clearFailures('join', from);
-    const key = await startSession(db, user.id);
-    return { user: publicUser(user), key };
-  });
+  try {
+    const hash = await hashPassword(password);
+    return await inTransaction(dryRun, async (db) => {
+      const { rows: invites } = cleanedCode.length === CODE_LENGTH
+        ? await db.query(
+            `SELECT i.id, i.role FROM invites i
+             JOIN users u ON u.id = i.created_by AND u.left_at IS NULL
+             WHERE i.code = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL AND i.expires_at > now()
+             FOR UPDATE OF i`,
+            [cleanedCode]
+          )
+        : { rows: [] };
+      if (!invites.length) {
+        wrongCode = true;
+        throw httpError(404, 'That code does not work. Ask for a new one.');
+      }
+      const invite = invites[0];
+      const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: invite.role });
+      await db.query('UPDATE invites SET used_by = $1, used_at = now() WHERE id = $2', [user.id, invite.id]);
+      clearFailures('join', from);
+      const key = await startSession(db, user.id);
+      return { user: publicUser(user), key };
+    });
+  } catch (err) {
+    // Only a wrong code counts. An email already in use, say, does not.
+    if (!wrongCode) giveTryBack('join', from);
+    throw err;
+  }
 }
 
 async function signOut(key) {
@@ -398,13 +422,12 @@ async function changeName(userId, { name } = {}) {
 }
 
 async function checkOwnPassword(userId, password) {
-  checkTries('password', userId);
+  takeTry('password', userId);
   const { rows } = await pool.query(
     'SELECT password_hash FROM users WHERE id = $1 AND left_at IS NULL',
     [userId]
   );
   if (!rows.length || !(await verifyPassword(password, rows[0].password_hash))) {
-    addFailure('password', userId);
     throw httpError(401, 'Password does not match');
   }
   clearFailures('password', userId);
@@ -424,8 +447,9 @@ async function changeEmail(userId, { email, password } = {}) {
 
 // A new password signs out every other phone; this one stays signed in.
 async function changePassword(userId, { currentPassword, newPassword, currentKey } = {}) {
-  const hash = await hashPassword(checkPassword(newPassword));
+  checkPassword(newPassword);
   await checkOwnPassword(userId, currentPassword);
+  const hash = await hashPassword(newPassword);
   return inTransaction(false, async (db) => {
     await db.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, userId]);
     await db.query(
@@ -439,7 +463,7 @@ async function changePassword(userId, { currentPassword, newPassword, currentKey
 // Before joining: who shared this code, so the screen can say "Join Hyun".
 // A wrong code counts as a wrong try, like joining.
 async function previewInvite({ code, from } = {}) {
-  checkTries('join', from);
+  takeTry('join', from);
   const cleanedCode = cleanCode(code);
   const { rows } = cleanedCode.length === CODE_LENGTH
     ? await pool.query(
@@ -449,10 +473,8 @@ async function previewInvite({ code, from } = {}) {
         [cleanedCode]
       )
     : { rows: [] };
-  if (!rows.length) {
-    addFailure('join', from);
-    throw httpError(404, 'That code does not work. Ask for a new one.');
-  }
+  if (!rows.length) throw httpError(404, 'That code does not work. Ask for a new one.');
+  giveTryBack('join', from);
   return { invite: { from: rows[0].name, role: rows[0].role } };
 }
 
