@@ -1,0 +1,53 @@
+#!/bin/bash
+# Receives a version of the backend from deploy.sh on the Mac, installs it and
+# switches to it. If it does not answer, the version before it comes back.
+set -euo pipefail
+umask 022
+
+name="${1:-}"
+[[ "$name" =~ ^[0-9a-f]{7,40}$ ]] || { echo "No version given."; exit 1; }
+
+base="${BASE:-/srv/sprinkles}"
+port="${CHECK_PORT:-3000}"
+new="$base/releases/$(date +%Y%m%d-%H%M%S)-$name"
+before="$(readlink -f "$base/current" 2>/dev/null || true)"
+
+mkdir -p "$new"
+if ! { tar -x --no-same-owner -C "$new" && cd "$new" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error; }; then
+  cd /; rm -rf "$new"
+  echo "Could not install $name. The version before is still running."
+  exit 1
+fi
+
+switch_to() {
+  ln -sfn "$1" "$base/next"
+  mv -T "$base/next" "$base/current"
+  systemctl restart sprinkles
+}
+
+answers() {
+  local i
+  for i in $(seq 1 20); do
+    sleep 1
+    if [ "$(curl -s --noproxy '*' -m 2 "http://127.0.0.1:$port/" || true)" = "OK" ]; then return 0; fi
+  done
+  return 1
+}
+
+switch_to "$new"
+if answers; then
+  echo "Version $name is running."
+  # Keep the last five versions.
+  ls -1d "$base"/releases/*/ | sort | head -n -5 | xargs -r rm -rf
+  exit 0
+fi
+
+echo "Version $name did not start. Its last messages:"
+journalctl -u sprinkles -n 15 --no-pager -o cat || true
+if [ -n "$before" ] && [ -d "$before" ]; then
+  switch_to "$before"
+  if answers; then echo "The version before is running again."; else echo "The version before does not answer either."; fi
+else
+  systemctl stop sprinkles
+fi
+exit 1

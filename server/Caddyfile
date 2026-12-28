@@ -1,0 +1,28 @@
+{
+	# Problems are logged without the request's headers, which hold the app's key.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+			}
+		}
+	}
+}
+
+api.sidetreat.com {
+	# The card-linking page is never reachable from the internet.
+	@link path /link /link/* /api/link /api/link/*
+	respond @link 404
+
+	request_body {
+		max_size 200KB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}

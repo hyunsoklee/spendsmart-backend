@@ -1,0 +1,8 @@
+NODE_ENV=production
+PORT=3000
+LINK_PORT=3001
+DB_HOST=/var/run/postgresql
+DB_PORT=5432
+DB_NAME=sprinkles
+DB_USER=sprinkles
+TZ=America/New_York

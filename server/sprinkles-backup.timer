@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy of the Sprinkles database every night
+
+[Timer]
+OnCalendar=*-*-* 04:20:00 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

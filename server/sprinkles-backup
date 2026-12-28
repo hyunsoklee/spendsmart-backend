@@ -1,0 +1,13 @@
+#!/bin/bash
+# Saves a copy of the database on this server and keeps the last 14.
+# The keys are not in it: the bank connections inside stay encrypted.
+set -euo pipefail
+umask 077
+folder="${BACKUPS:-/var/backups/sprinkles}"
+file="$folder/sprinkles-$(date +%Y-%m-%d-%H%M%S).dump"
+trap 'rm -f "$file.part"' EXIT
+pg_dump --format=custom --file="$file.part" "${DB_NAME:-sprinkles}"
+pg_restore --list "$file.part" > /dev/null   # it can be read back
+mv "$file.part" "$file"
+ls -1t "$folder"/sprinkles-*.dump | tail -n +15 | xargs -r rm -f
+echo "Saved $(basename "$file")"
