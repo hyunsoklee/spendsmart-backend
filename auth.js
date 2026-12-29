@@ -201,8 +201,21 @@ async function createAccount({ name, email, password, dryRun = false } = {}) {
   });
 }
 
+// A new person starts from now: months that closed before they came count as
+// seen, so they are not greeted with an old month's sheet.
+async function claimPerson(db, person) {
+  const user = await claimPlace(db, person);
+  await db.query(
+    `INSERT INTO month_close_seen (month, user_id)
+     SELECT month, $1 FROM month_closes
+     ON CONFLICT DO NOTHING`,
+    [user.id]
+  );
+  return user;
+}
+
 // Takes over the first person in the household without an email, or adds a new one.
-async function claimPerson(db, { name, email, hash, role }) {
+async function claimPlace(db, { name, email, hash, role }) {
   const { rows: open } = await db.query(
     'SELECT id FROM users WHERE email IS NULL AND left_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE'
   );
