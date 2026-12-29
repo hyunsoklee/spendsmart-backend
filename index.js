@@ -498,7 +498,8 @@ app.post('/api/close/:month/confirm',
 app.post('/api/close/:month/seen',
   savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, asker(req))));
 
-// The tier: step 0 to 6, and months on track to the next step.
+// The tier: step 0 to 6 and months to the next (the app before the new look),
+// the sprinkles of the new look, and which praise Savings shows.
 app.get('/api/tier', closeFirst, savingsRoute('GET /api/tier', () => tiers.getTier()));
 
 // Requests waiting for an OK (requests.js)

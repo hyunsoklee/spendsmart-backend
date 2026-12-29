@@ -66,6 +66,13 @@ function cleanName(name) {
   return clean;
 }
 
+// Optional: only its first letter is shown, on the account circle.
+function cleanLastName(lastName) {
+  const clean = String(lastName == null ? '' : lastName).replace(/\s+/g, ' ').trim();
+  if (clean.length > NAME_MAX) throw httpError(400, 'Enter a last name of up to 50 characters');
+  return clean || null;
+}
+
 function cleanEmail(email) {
   const clean = String(email == null ? '' : email).trim().toLowerCase();
   if (clean.length > EMAIL_MAX || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) {
@@ -174,15 +181,16 @@ function clearFailures(kind, who) {
 }
 
 function publicUser(row) {
-  return { id: row.id, name: row.name, email: row.email, role: row.role };
+  return { id: row.id, name: row.name, lastName: row.last_name || null, email: row.email, role: row.role };
 }
 
 // ---------- Creating an account, signing in, joining ----------
 
 // The first account. It takes over the household's first person without an
 // email (user 1, Hyun), so every charge, split and saving stays theirs.
-async function createAccount({ name, email, password, dryRun = false } = {}) {
+async function createAccount({ name, lastName, email, password, dryRun = false } = {}) {
   const cleanedName = cleanName(name);
+  const cleanedLastName = cleanLastName(lastName);
   const cleanedEmail = cleanEmail(email);
   checkPassword(password);
   // Checked first, so this cannot be used to keep the backend busy hashing.
@@ -195,7 +203,7 @@ async function createAccount({ name, email, password, dryRun = false } = {}) {
     if (taken.length) {
       throw httpError(409, HAS_ACCOUNT);
     }
-    const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: 'approver' });
+    const user = await claimPerson(db, { name: cleanedName, lastName: cleanedLastName, email: cleanedEmail, hash, role: 'approver' });
     const key = await startSession(db, user.id);
     return { user: publicUser(user), key };
   });
@@ -215,22 +223,22 @@ async function claimPerson(db, person) {
 }
 
 // Takes over the first person in the household without an email, or adds a new one.
-async function claimPlace(db, { name, email, hash, role }) {
+async function claimPlace(db, { name, lastName, email, hash, role }) {
   const { rows: open } = await db.query(
     'SELECT id FROM users WHERE email IS NULL AND left_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE'
   );
-  const values = [name, email, hash, role, role === 'approver'];
+  const values = [name, email, hash, role, role === 'approver', lastName];
   if (open.length) {
     const { rows } = await db.query(
-      `UPDATE users SET name = $1, email = $2, password_hash = $3, role = $4, approval_needed = $5
-       WHERE id = $6 RETURNING id, name, email, role`,
+      `UPDATE users SET name = $1, email = $2, password_hash = $3, role = $4, approval_needed = $5, last_name = $6
+       WHERE id = $7 RETURNING id, name, last_name, email, role`,
       [...values, open[0].id]
     );
     return rows[0];
   }
   const { rows } = await db.query(
-    `INSERT INTO users (name, email, password_hash, role, approval_needed)
-     VALUES ($1, $2, $3, $4, $5) RETURNING id, name, email, role`,
+    `INSERT INTO users (name, email, password_hash, role, approval_needed, last_name)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, last_name, email, role`,
     values
   );
   return rows[0];
@@ -243,7 +251,7 @@ async function signIn({ email, password, from } = {}) {
 
   const { rows } = cleanedEmail
     ? await pool.query(
-        'SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = $1 AND left_at IS NULL',
+        'SELECT id, name, last_name, email, role, password_hash FROM users WHERE lower(email) = $1 AND left_at IS NULL',
         [cleanedEmail]
       )
     : { rows: [] };
@@ -258,9 +266,10 @@ async function signIn({ email, password, from } = {}) {
 }
 
 // Joining with an invite code. The role comes from the invite.
-async function join({ code, name, email, password, from, dryRun = false } = {}) {
+async function join({ code, name, lastName, email, password, from, dryRun = false } = {}) {
   const cleanedCode = cleanCode(code);
   const cleanedName = cleanName(name);
+  const cleanedLastName = cleanLastName(lastName);
   const cleanedEmail = cleanEmail(email);
   checkPassword(password);
   takeTry('join', from);
@@ -283,7 +292,7 @@ async function join({ code, name, email, password, from, dryRun = false } = {}) 
         throw httpError(404, 'That code does not work. Ask for a new one.');
       }
       const invite = invites[0];
-      const user = await claimPerson(db, { name: cleanedName, email: cleanedEmail, hash, role: invite.role });
+      const user = await claimPerson(db, { name: cleanedName, lastName: cleanedLastName, email: cleanedEmail, hash, role: invite.role });
       await db.query('UPDATE invites SET used_by = $1, used_at = now() WHERE id = $2', [user.id, invite.id]);
       clearFailures('join', from);
       const key = await startSession(db, user.id);
@@ -306,7 +315,7 @@ async function signOut(key) {
 async function whoIsAsking(key) {
   if (!key) return null;
   const { rows } = await pool.query(
-    `SELECT s.id AS session_id, u.id, u.name, u.email, u.role
+    `SELECT s.id AS session_id, u.id, u.name, u.last_name, u.email, u.role
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.key_hash = $1 AND s.ended_at IS NULL AND u.left_at IS NULL`,
     [hashKey(key)]
@@ -424,11 +433,13 @@ async function listHousehold() {
   };
 }
 
-async function changeName(userId, { name } = {}) {
+// Without a lastName field (the app before the new look) the last name stays.
+async function changeName(userId, { name, lastName } = {}) {
   const cleaned = cleanName(name);
   const { rows } = await pool.query(
-    'UPDATE users SET name = $1 WHERE id = $2 AND left_at IS NULL RETURNING id, name, email, role',
-    [cleaned, userId]
+    `UPDATE users SET name = $1, last_name = CASE WHEN $3 THEN $4 ELSE last_name END
+     WHERE id = $2 AND left_at IS NULL RETURNING id, name, last_name, email, role`,
+    [cleaned, userId, lastName !== undefined, cleanLastName(lastName)]
   );
   if (!rows.length) throw httpError(404, 'That person is not in the household');
   return { user: publicUser(rows[0]) };
@@ -451,7 +462,7 @@ async function changeEmail(userId, { email, password } = {}) {
   await checkOwnPassword(userId, password);
   return inTransaction(false, async (db) => {
     const { rows } = await db.query(
-      'UPDATE users SET email = $1 WHERE id = $2 RETURNING id, name, email, role',
+      'UPDATE users SET email = $1 WHERE id = $2 RETURNING id, name, last_name, email, role',
       [cleaned, userId]
     );
     return { user: publicUser(rows[0]) };

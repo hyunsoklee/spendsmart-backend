@@ -32,7 +32,7 @@ function send(label, work, { needsUser = true } = {}) {
 const open = express.Router();
 
 open.post('/api/auth/create', send('Create account', (req, b) =>
-  auth.createAccount({ name: b.name, email: b.email, password: b.password }), { needsUser: false }));
+  auth.createAccount({ name: b.name, lastName: b.lastName, email: b.email, password: b.password }), { needsUser: false }));
 
 open.post('/api/auth/signin', send('Sign in', (req, b) =>
   auth.signIn({ email: b.email, password: b.password, from: req.ip }), { needsUser: false }));
@@ -41,7 +41,7 @@ open.post('/api/auth/invite', send('Invite preview', (req, b) =>
   auth.previewInvite({ code: b.code, from: req.ip }), { needsUser: false }));
 
 open.post('/api/auth/join', send('Join', (req, b) =>
-  auth.join({ code: b.code, name: b.name, email: b.email, password: b.password, from: req.ip }), { needsUser: false }));
+  auth.join({ code: b.code, name: b.name, lastName: b.lastName, email: b.email, password: b.password, from: req.ip }), { needsUser: false }));
 
 const signedIn = express.Router();
 
@@ -73,7 +73,7 @@ signedIn.post('/api/invites', send('Invite', (req, b) => auth.createInvite(req.u
 signedIn.get('/api/invites/current', send('Current invite', (req) => auth.currentInvite(req.user.id)));
 
 signedIn.post('/api/account/name', send('Change name', (req, b) =>
-  auth.changeName(req.user.id, { name: b.name })));
+  auth.changeName(req.user.id, { name: b.name, lastName: b.lastName })));
 
 signedIn.post('/api/account/email', send('Change email', (req, b) =>
   auth.changeEmail(req.user.id, { email: b.email, password: b.password })));

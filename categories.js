@@ -104,6 +104,7 @@ async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
 }
 
 // input: { name, icon, kinds, budget, takenFromId, sourceBecomes, takenFromMany, dryRun }
+//   icon          optional: without one, a free one is chosen
 //   takenFromId   the category the budget is taken from, or null for nowhere
 //                 (raises spend + save)
 //   sourceBecomes what that category keeps (default: its budget minus the new
@@ -114,7 +115,7 @@ async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
 async function createCategory(input, timeZone = homeTimeZone()) {
   const {
     name: rawName,
-    icon,
+    icon: askedIcon = null,
     kinds: kindCodes,
     budget,
     takenFromId = null,
@@ -127,7 +128,7 @@ async function createCategory(input, timeZone = homeTimeZone()) {
   if (!name || name.length > NAME_MAX) {
     throw httpError(400, `name must be 1 to ${NAME_MAX} characters`);
   }
-  if (!NEW_ICONS.includes(icon)) throw httpError(400, 'Unknown icon');
+  if (askedIcon !== null && !NEW_ICONS.includes(askedIcon)) throw httpError(400, 'Unknown icon');
   if (!isAmount(budget)) throw httpError(400, 'budget must be a whole number of dollars');
   if (takenFromId !== null && !Number.isInteger(takenFromId)) {
     throw httpError(400, 'takenFromId must be a category id or null');
@@ -164,9 +165,12 @@ async function createCategory(input, timeZone = homeTimeZone()) {
     if (existing.some((b) => cleanName(b.category).toLowerCase() === name.toLowerCase())) {
       throw httpError(409, 'A category with that name already exists');
     }
-    if (existing.some((b) => b.icon === icon)) {
+    if (askedIcon !== null && existing.some((b) => b.icon === askedIcon)) {
       throw httpError(409, 'That icon is already in use');
     }
+    // The new look shows no icons and asks for none: any free one, for the app
+    // before it, and once all are taken the first one again.
+    const icon = askedIcon ?? NEW_ICONS.find((x) => !existing.some((b) => b.icon === x)) ?? NEW_ICONS[0];
 
     let takenFrom = null;
     if (takenFromId !== null) {
