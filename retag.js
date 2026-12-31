@@ -2,12 +2,15 @@
 // Moves a charge to another budget category and remembers the merchant.
 //
 // remember = true (default): save a merchant rule, and re-file this merchant's
-//   other auto-tagged charges from this month.
+//   other charges from this month: the auto-tagged ones, and hand-tagged ones
+//   that sit where the old rule pointed. Those were "Always" before, not an
+//   exception, so they follow the new "Always".
 // remember = false ("Just this once"): keep the tag on this one charge, put the
 //   merchant's rule back to what it was (restoreRuleBudgetId, or no rule), and
 //   put the other auto-tagged charges back where the rules say.
 //
-// Hand-tagged charges and closed months are never changed.
+// Never changed: a charge hand-tagged to some other category ("Only this
+// one"), and closed months.
 
 const pool = require('./db');
 const { loadRules, categorize, normalizeMerchantName } = require('./sync/categorize');
@@ -108,7 +111,10 @@ async function retagTransaction(txnId, budgetId, options = {}) {
       ruleMap.delete(ruleKey);
     }
 
-    // 4. Re-file this merchant's other auto-tagged charges, this month only.
+    // 4. Re-file this merchant's other charges, this month only. A hand-tagged
+    // one that follows becomes auto-tagged: the rule speaks for it now, and
+    // "Only this one" can put it back.
+    const oldRuleBudgetId = remember ? result.previousRuleBudgetId : null;
     const merchantFilter = entityId
       ? 'merchant_entity_id = $3'
       : 'merchant_entity_id IS NULL AND lower(trim(merchant_name)) = $3';
@@ -117,13 +123,13 @@ async function retagTransaction(txnId, budgetId, options = {}) {
       `SELECT id, merchant_entity_id, merchant_name, provider_category,
               provider_category_primary, category_id, excluded
        FROM transactions_dated
-       WHERE category_source = 'auto'
+       WHERE (category_source = 'auto' OR category_id = $4::int)
          AND removed_at IS NULL
          AND id <> $1
          AND counted_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
          AND counted_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
          AND ${merchantFilter}`,
-      [txnId, timeZone, ruleKey]
+      [txnId, timeZone, ruleKey, oldRuleBudgetId]
     );
 
     for (const row of othersRes.rows) {
@@ -139,7 +145,7 @@ async function retagTransaction(txnId, budgetId, options = {}) {
       if (next.categoryId !== row.category_id || next.excluded !== row.excluded) {
         await client.query(
           `UPDATE transactions
-           SET category_id = $1, excluded = $2, updated_at = now()
+           SET category_id = $1, excluded = $2, category_source = 'auto', updated_at = now()
            WHERE id = $3`,
           [next.categoryId, next.excluded, row.id]
         );
