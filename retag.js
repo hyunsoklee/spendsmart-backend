@@ -1,5 +1,9 @@
 // retag.js
-// Moves a charge to another budget category and remembers the merchant.
+// Moves a charge to another budget category, and remembers who did.
+//
+// onlyThis = true ("Only this one"): this charge and nothing else. The
+//   merchant's rule, if it has one, stays as it is.
+// Otherwise ("Always"), and for app versions that ask only afterwards:
 //
 // remember = true (default): save a merchant rule, and re-file this merchant's
 //   other charges from this month: the auto-tagged ones, and hand-tagged ones
@@ -24,8 +28,10 @@ function httpError(status, message) {
 
 async function retagTransaction(txnId, budgetId, options = {}) {
   const {
+    onlyThis = false,
     remember = true,
     restoreRuleBudgetId = null,
+    userId = null, // who moved it
     timeZone = homeTimeZone(),
   } = options;
 
@@ -54,9 +60,9 @@ async function retagTransaction(txnId, budgetId, options = {}) {
     // 1. Tag this charge by hand. Syncs will never change it again.
     await client.query(
       `UPDATE transactions
-       SET category_id = $1, category_source = 'user', excluded = false, updated_at = now()
+       SET category_id = $1, category_source = 'user', placed_by = $3, excluded = false, updated_at = now()
        WHERE id = $2`,
-      [budgetId, txnId]
+      [budgetId, txnId, userId]
     );
 
     const result = {
@@ -68,6 +74,11 @@ async function retagTransaction(txnId, budgetId, options = {}) {
       previousRuleBudgetId: null,
       refiled: 0,
     };
+
+    if (onlyThis) {
+      await client.query('COMMIT');
+      return result;
+    }
 
     // 2. Which merchant is this? Plaid's stable id if there is one, else the name.
     const entityId = txn.merchant_entity_id;
@@ -145,7 +156,7 @@ async function retagTransaction(txnId, budgetId, options = {}) {
       if (next.categoryId !== row.category_id || next.excluded !== row.excluded) {
         await client.query(
           `UPDATE transactions
-           SET category_id = $1, excluded = $2, category_source = 'auto', updated_at = now()
+           SET category_id = $1, excluded = $2, category_source = 'auto', placed_by = NULL, updated_at = now()
            WHERE id = $3`,
           [next.categoryId, next.excluded, row.id]
         );

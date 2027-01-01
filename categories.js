@@ -568,7 +568,7 @@ async function removeCategory(id, input) {
     // 1. Charges placed by hand go to Other, and stay marked as placed by hand.
     const hand = await client.query(
       `UPDATE transactions
-       SET category_id = $1, updated_at = now()
+       SET category_id = $1, placed_by = NULL, updated_at = now()
        WHERE category_id = $2 AND category_source = 'user'`,
       [other.id, id]
     );

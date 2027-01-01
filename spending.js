@@ -159,6 +159,11 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
             t.amount_cents,
             t.pending,
             t.category_source,
+            -- Who placed it here by hand. null when the rules did, or not known.
+            (SELECT x.placed_by FROM transactions x WHERE x.id = t.id) AS placed_by,
+            (SELECT p.name FROM transactions x JOIN users p ON p.id = x.placed_by WHERE x.id = t.id) AS placed_by_name,
+            -- Is there a store to remember? Without one, "Always" has nothing to hold on to.
+            (t.merchant_entity_id IS NOT NULL OR btrim(COALESCE(t.merchant_name, '')) <> '') AS has_store,
             t.provider_category AS kind,
             t.split_user_id,          -- null = Shared
             u.name AS split_name,     -- null = Shared

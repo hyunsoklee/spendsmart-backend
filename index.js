@@ -161,6 +161,8 @@ app.post('/api/transactions/:id/category', async (req, res) => {
 
   try {
     const result = await retagTransaction(txnId, budgetId, {
+      onlyThis: req.body.onlyThis === true,
+      userId: req.user ? req.user.id : null,
       remember,
       restoreRuleBudgetId: Number.isNaN(restore) ? null : restore,
     });
