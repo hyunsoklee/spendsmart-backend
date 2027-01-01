@@ -145,19 +145,36 @@ async function removeCard(userId, accountId, { keepCharges = true, returnSavings
   return { ...result, dryRun: Boolean(dryRun) };
 }
 
-// Someone is leaving the household: their cards stop updating, and every
-// charge stays. Part of a larger change (db). Returns their card logins, whose
-// access ends once that change is kept.
-async function removePersonsCards(db, userId) {
-  const { rows } = await db.query(
-    "SELECT id FROM connections WHERE user_id = $1 AND status <> 'disconnected'", [userId]);
-  const ids = rows.map((r) => r.id);
+// Someone is leaving the household: their cards stop updating. Their charges
+// stay, or go too, those of cards they removed earlier included; savings used
+// for a deleted charge stay used. Part of a larger change (db). Returns their
+// card logins, whose access ends once that change is kept.
+async function removePersonsCards(db, userId, { keepCharges = true } = {}) {
+  const { rows } = await db.query('SELECT id, status FROM connections WHERE user_id = $1', [userId]);
+  const all = rows.map((r) => r.id);
   await db.query(
-    `UPDATE accounts SET removed_at = now(), removed_by = $2, charges_removed = false
+    `UPDATE accounts SET removed_at = now(), removed_by = $2
      WHERE connection_id = ANY($1::int[]) AND removed_at IS NULL`,
-    [ids, userId]
+    [all, userId]
   );
-  return ids;
+  if (!keepCharges) {
+    await db.query(
+      'DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE connection_id = ANY($1::int[]))', [all]);
+    await db.query('UPDATE accounts SET charges_removed = true WHERE connection_id = ANY($1::int[])', [all]);
+  }
+  return rows.filter((r) => r.status !== 'disconnected').map((r) => r.id);
+}
+
+// How many charges came from the cards a person linked.
+async function countPersonsCharges(db, userId) {
+  const { rows } = await db.query(
+    `SELECT COUNT(*)::int AS n FROM transactions t
+     JOIN accounts a ON a.id = t.account_id
+     JOIN connections c ON c.id = a.connection_id
+     WHERE c.user_id = $1 AND t.removed_at IS NULL`,
+    [userId]
+  );
+  return rows[0].n;
 }
 
 // Whose new charges a card's are: a person, or null for Shared. Its owner's choice.
@@ -219,5 +236,5 @@ async function disconnectEmptyLogins() {
 }
 
 module.exports = {
-  listCards, removalPreview, removeCard, removePersonsCards, setDefaultSplit, disconnectIfEmpty, disconnectEmptyLogins,
+  listCards, removalPreview, removeCard, removePersonsCards, countPersonsCharges, setDefaultSplit, disconnectIfEmpty, disconnectEmptyLogins,
 };

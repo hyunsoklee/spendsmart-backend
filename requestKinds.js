@@ -604,20 +604,26 @@ const KINDS = {
     apply: ({ id, role }) => members.setRole(id, role),
   },
 
-  // Someone is removed. Leaving needs no OK, so it is not here. payload: { id }
+  // Someone is removed. Leaving needs no OK, so it is not here.
+  // Their charges can go too, which they see and agree to as an approver.
+  // payload: { id, keepCharges }
   person_remove: {
     everyone: true,
-    async check({ id }, userId) {
+    async check({ id, keepCharges = true }, userId) {
       if (id === userId) throw httpError(400, 'Leave the household instead');
-      const r = await members.takeOut(id, { dryRun: true });
+      const r = await members.takeOut(id, { keepCharges, by: userId, dryRun: true });
+      const count = r.charges === 1 ? '1 charge' : `${r.charges.toLocaleString('en-US')} charges`;
+      const gone = !keepCharges && r.charges > 0;
       return {
-        title: `Remove ${r.name} from the household`,
-        detail: r.cards ? `${r.name}'s cards stop updating · Charges so far stay` : '',
+        title: gone ? `Remove ${r.name} and ${count} from the household` : `Remove ${r.name} from the household`,
+        detail: gone
+          ? `All charges from ${r.name}'s cards · This cannot be undone`
+          : r.cards ? `${r.name}'s cards stop updating · Charges so far stay` : '',
         key: `person_remove:${id}`,
         about: [`person:${id}`],
       };
     },
-    apply: ({ id }) => members.takeOut(id),
+    apply: ({ id, keepCharges = true }, userId) => members.takeOut(id, { keepCharges, by: userId }),
     removes: ({ id }) => [`person:${id}`],
   },
 

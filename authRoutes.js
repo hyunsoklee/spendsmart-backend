@@ -81,12 +81,16 @@ signedIn.post('/api/household/time-zone', ask('Time zone', 'time_zone', (req, b)
 // The people in the household (members.js).
 const personId = (req) => Number(req.params.id);
 signedIn.post('/api/household/people/:id/role', ask('Role', 'person_role', (req, b) => ({ id: personId(req), role: b.role })));
-signedIn.post('/api/household/people/:id/remove', ask('Remove person', 'person_remove', (req) => ({ id: personId(req) })));
+signedIn.post('/api/household/people/:id/remove', ask('Remove person', 'person_remove', (req, b) => ({
+  id: personId(req), keepCharges: b.keepCharges !== false,
+})));
+signedIn.get('/api/household/people/:id/charges', send('Charges of a person', (req) => members.chargesOf(personId(req), req.user.id)));
 signedIn.post('/api/household/approvals', ask('Approvals', 'approvals', (req, b) => ({ ids: b.ids })));
 signedIn.post('/api/household/people/:id/password-code', send('Password code', (req) =>
   auth.createPasswordCode(req.user.id, personId(req))));
 // Anyone may leave, and no one has to agree.
-signedIn.post('/api/household/leave', send('Leave', (req) => members.takeOut(req.user.id)));
+signedIn.post('/api/household/leave', send('Leave', (req, b) =>
+  members.takeOut(req.user.id, { keepCharges: b.keepCharges !== false })));
 
 signedIn.post('/api/invites', send('Invite', (req, b) => auth.createInvite(req.user.id, { role: b.role })));
 // Another approver, once there are two: the others agree first, then the code is made.

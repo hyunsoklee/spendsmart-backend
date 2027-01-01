@@ -95,13 +95,20 @@ async function setApprovals(ids, { dryRun = false } = {}) {
 }
 
 // Removed by the others, or leaving. Their sign-ins end, their cards stop
-// updating, and the charges so far stay.
-async function takeOut(id, { dryRun = false } = {}) {
+// updating, and the charges so far stay, unless keepCharges is false. Deleting
+// them is for the person whose cards they are to agree to: they are leaving, or
+// they are an approver and must OK being removed. A viewer has no say, so a
+// viewer's charges are never deleted by someone else.
+async function takeOut(id, { keepCharges = true, by = id, dryRun = false } = {}) {
   const out = await inTransaction(dryRun, async (db) => {
     const people = await everyone(db);
     const person = find(people, id);
     keepAnApprover(people, id);
-    const connections = await cards.removePersonsCards(db, id);
+    if (!keepCharges && by !== id && person.role !== 'approver') {
+      throw httpError(400, `${person.name} is view only, so the charges stay`);
+    }
+    const charges = await cards.countPersonsCharges(db, id);
+    const connections = await cards.removePersonsCards(db, id, { keepCharges });
     await endWhatApproversHold(db, id);
     await db.query('UPDATE sessions SET ended_at = now() WHERE user_id = $1 AND ended_at IS NULL', [id]);
     await db.query(
@@ -111,12 +118,20 @@ async function takeOut(id, { dryRun = false } = {}) {
     // The email is let go, so they can join again with a code.
     await db.query(
       `UPDATE users SET left_at = now(), email = NULL, password_hash = NULL, approval_needed = false WHERE id = $1`, [id]);
-    return { id, name: person.name, connections };
+    return { id, name: person.name, connections, charges };
   });
   // Ending access at Plaid: after the change is kept. One that cannot be
   // reached now is tried again at the next fetch.
   if (!dryRun) for (const c of out.connections) await cards.disconnectIfEmpty(c).catch(() => {});
-  return { id: out.id, name: out.name, cards: out.connections.length };
+  return { id: out.id, name: out.name, cards: out.connections.length, charges: out.charges };
 }
 
-module.exports = { setRole, setApprovals, takeOut };
+// What the sheet for leaving or removing shows: how many charges came from this
+// person's cards, and whether the one asking may have them deleted too.
+async function chargesOf(id, askedBy) {
+  const { rows } = await pool.query('SELECT role FROM users WHERE id = $1 AND left_at IS NULL', [id]);
+  if (!rows.length) throw httpError(404, 'That person is not in the household');
+  return { charges: await cards.countPersonsCharges(pool, id), canRemove: id === askedBy || rows[0].role === 'approver' };
+}
+
+module.exports = { setRole, setApprovals, takeOut, chargesOf };
