@@ -5,7 +5,7 @@
 //   Over 100% up to 105%: on track if savings covered the overspend, a miss if not.
 //   Over 105%: a miss.
 //   A miss drops one step, and any progress toward the next step is lost.
-//   Under 80%: holds. No step up or down, and it does not count toward the next.
+//   Under 70%: holds. No step up or down, and it does not count toward the next.
 // After a drop, the climb back uses the same gaps as the first time.
 
 const pool = require('./db');
@@ -23,7 +23,7 @@ function walkTier(months) {
     if (miss) {
       tier = Math.max(tier - 1, 0);
       progress = 0;
-    } else if (used < 0.8) {
+    } else if (used < 0.7) {
       // holds
     } else if (tier < TOP) {
       progress += 1;
@@ -40,7 +40,7 @@ function walkTier(months) {
 //   The first month on track gives 2 sprinkles, then one more each month:
 //   11 months is 12 sprinkles, and at 12 the circle becomes a cupcake.
 //   A miss takes one month away (from 2 sprinkles it leaves none).
-//   Under 80%: holds, as above.
+//   Under 70%: holds, as above.
 //   The cupcake is never lost. Every 12 further months on track add a topping;
 //   a miss after that does not count, so the next topping comes a month later.
 const YEAR = 12;
@@ -50,7 +50,7 @@ function outcome(m) {
   if (m.budgetCents <= 0) return 'hold';
   const used = m.spentCents / m.budgetCents;
   if (used > 1.05 || (used > 1 && m.uncoveredCents > 0)) return 'miss';
-  return used < 0.8 ? 'hold' : 'on';
+  return used < 0.7 ? 'hold' : 'on';
 }
 
 function walkSprinkles(months) {

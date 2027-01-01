@@ -158,6 +158,7 @@ async function setPlan(input, { dryRun = false } = {}) {
       plannedSavings: ps,
       totalBefore,
       totalAfter: totalBefore + delta,
+      savingsAfter: ps ? ps.now : psWas,
       dryRun: Boolean(dryRun),
     };
   } catch (err) {

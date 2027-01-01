@@ -115,6 +115,39 @@ async function getBudgetsWithSpent(timeZone = homeTimeZone(), monthsBack = 0) {
   return rows.map((r) => ({ ...r, spent: Math.round(r.spent_cents / 100) }));
 }
 
+// What each category's spending came to over the past three whole months, as a
+// monthly average in whole dollars: { total, byId }. For Plan the month, when
+// more is planned than is usually spent. Counted as everywhere else.
+// null when the charges do not reach back far enough to say.
+async function getThreeMonthAverage(timeZone = homeTimeZone()) {
+  const { rows } = await pool.query(
+    `WITH span AS (
+       SELECT (date_trunc('month', now() AT TIME ZONE $1::text) - interval '3 months')::date AS start_date,
+              date_trunc('month', now() AT TIME ZONE $1::text)::date AS end_date
+     ),
+     charges AS (
+       SELECT * FROM transactions_dated WHERE excluded = false AND removed_at IS NULL
+     )
+     SELECT c.category_id AS id,
+            SUM(c.amount_cents + COALESCE(l.amount_cents, 0))::int AS cents,
+            -- Known since the first week of the first month, or it is not three whole months.
+            (SELECT MIN(counted_on) FROM charges) < (SELECT start_date + 7 FROM span) AS enough
+     FROM charges c
+     CROSS JOIN span s
+     JOIN budgets b ON b.id = c.category_id
+     LEFT JOIN savings_lines l ON l.transaction_id = c.id AND l.kind = 'charge'
+     WHERE c.counted_on >= s.start_date AND c.counted_on < s.end_date
+     GROUP BY c.category_id`,
+    [timeZone]
+  );
+  if (rows.length === 0 || !rows[0].enough) return null;
+  const monthly = (cents) => Math.max(0, Math.round(cents / 300));
+  return {
+    total: monthly(rows.reduce((sum, r) => sum + r.cents, 0)),
+    byId: new Map(rows.map((r) => [r.id, monthly(r.cents)])),
+  };
+}
+
 // A month's charges in one budget category, newest first.
 // date is the day the charge happened, so it always matches the month shown.
 async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), monthsBack = 0) {
@@ -229,6 +262,7 @@ module.exports = {
   getSavingsMonths,
   getBudgetsWithSpent,
   getCategoryTransactions,
+  getThreeMonthAverage,
   getMonths,
   monthsBackFrom,
   DEFAULT_TIME_ZONE,

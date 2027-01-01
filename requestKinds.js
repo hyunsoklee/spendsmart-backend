@@ -107,15 +107,6 @@ function kindList(codes, labels) {
 // A line's name inside a sentence: 'planned savings', a category as it is.
 const inSentence = (l) => (l.tag === 'planned_savings' ? 'planned savings' : l.name);
 
-// Spend + save: every budget plus planned savings, in whole dollars.
-async function spendSave() {
-  const { rows } = await pool.query(
-    `SELECT (SELECT COALESCE(SUM(budget), 0) FROM budgets)::int
-          + (SELECT planned_savings FROM household_settings WHERE id = 1)::int AS total`
-  );
-  return Number(rows[0].total);
-}
-
 function planPayload(input) {
   const p = input || {};
   const num = (v) => (v === undefined || v === null ? v : Number(v));
@@ -180,12 +171,11 @@ const KINDS = {
     async check(input) {
       const r = await categories.createCategory({ ...input, dryRun: true });
       const many = r.takenFromMany;
-      const total = r.takenFrom || many ? null : await spendSave();
       const from = many
         ? `From ${many.map((t) => `${titleCase(t.category)} ${dollars(t.was - t.becomes)}`).join(' · ')}`
         : r.takenFrom
         ? `From ${titleCase(r.takenFrom.category)} · ${dollars(r.takenFrom.was)} → ${dollars(r.takenFrom.becomes)}`
-        : `Raises spend + save ${dollars(total)} → ${dollars(total + r.budget)}`;
+        : 'From extra money';
       return {
         needsOk: r.budget > 0 || r.kinds.length > 0,
         title: `Add ${titleCase(r.category)} with ${dollars(r.budget)}`,
@@ -203,14 +193,13 @@ const KINDS = {
     async check({ id, returnToId, dropBudget, returnToMany }) {
       const r = await categories.removeCategory(id, { returnToId, dropBudget, returnToMany, dryRun: true });
       const many = r.returnedToMany;
-      const total = r.returnedTo || many ? null : await spendSave();
       return {
         title: `Remove ${titleCase(r.category)}`,
         detail: many
           ? many.map((t) => `${dollars(t.gets)} to ${titleCase(t.category)}`).join(' · ')
           : r.returnedTo
           ? `${dollars(r.budget)} back to ${titleCase(r.returnedTo.category)}`
-          : `Lowers spend + save ${dollars(total)} → ${dollars(total - r.budget)}`,
+          : 'Nothing else goes up',
         key: `remove_category:${id}`,
         about: [
           `category:${id}`,
@@ -451,18 +440,15 @@ const KINDS = {
       const mainTag = payload.main === 'planned_savings' ? 'planned_savings' : payload.main ? `category:${payload.main}` : null;
       const main = changed.find((l) => l.tag === mainTag) || changed[0];
       const rest = changed.filter((l) => l !== main);
-      const totalLine = `spend + save ${dollars(r.totalBefore)} → ${dollars(r.totalAfter)}`;
 
       let title;
       let detail;
       if (payload.plan) {
         title = `${month} plan`;
-        detail = r.totalAfter === r.totalBefore
-          ? `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned spend + save the same`
-          : `${changed.length} ${changed.length === 1 ? 'change' : 'changes'} · planned ${totalLine}`;
+        detail = `${dollars(r.totalAfter - r.savingsAfter)} to spend and ${dollars(r.savingsAfter)} to save`;
       } else if (changed.length === 1) {
         title = `Change ${inSentence(main)} from ${dollars(main.was)} to ${dollars(main.now)}`;
-        detail = `${r.totalAfter > r.totalBefore ? 'Raises' : 'Lowers'} ${totalLine}`;
+        detail = r.totalAfter > r.totalBefore ? 'From extra money' : 'Nothing else goes up';
       } else if (changed.length === 2 && r.totalAfter === r.totalBefore) {
         const other = rest[0];
         title = `Change ${inSentence(main)} from ${dollars(main.was)} to ${dollars(main.now)}`;

@@ -4,7 +4,7 @@
 // those two numbers stay on the phone and are never sent to this server.
 
 const pool = require('./db');
-const { homeTimeZone } = require('./spending');
+const { homeTimeZone, getThreeMonthAverage } = require('./spending');
 
 const ROUND_TO = 50; // suggested budgets round up to the nearest $50
 const MAX_AMOUNT = 1000000; // sanity ceiling for any single amount, in dollars
@@ -29,7 +29,7 @@ function suggestBudget(lastMonthCents, currentBudget) {
 
 // Everything the setup screens need, in one call.
 async function getSetup(timeZone = homeTimeZone()) {
-  const [settingsRes, budgetsRes] = await Promise.all([
+  const [settingsRes, budgetsRes, average] = await Promise.all([
     pool.query('SELECT planned_savings, setup_completed_at FROM household_settings WHERE id = 1'),
     pool.query(
       `WITH month AS (
@@ -51,6 +51,7 @@ async function getSetup(timeZone = homeTimeZone()) {
        ORDER BY b.is_system, b.sort_order, b.id`,
       [timeZone]
     ),
+    getThreeMonthAverage(timeZone),
   ]);
 
   const settings = settingsRes.rows[0];
@@ -61,6 +62,8 @@ async function getSetup(timeZone = homeTimeZone()) {
   return {
     plannedSavings: settings.planned_savings,
     setupCompleted: settings.setup_completed_at !== null,
+    // A month's spending over the past three months, for Plan the month; null when not known.
+    averageTotal: average ? average.total : null,
     lastMonthLabel: budgetsRes.rows[0] ? budgetsRes.rows[0].month_label : null,
     budgets: budgetsRes.rows.map((r) => ({
       id: r.id,
@@ -69,6 +72,7 @@ async function getSetup(timeZone = homeTimeZone()) {
       budget: r.budget,
       is_system: r.is_system,
       lastMonthSpent: Math.max(0, Math.round(r.last_month_cents / 100)),
+      average: average ? average.byId.get(r.id) || 0 : null,
       suggested: suggestBudget(r.last_month_cents, r.budget),
     })),
   };
