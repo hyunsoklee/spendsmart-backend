@@ -77,7 +77,9 @@ async function fetchChanges(accessToken, cursor) {
 const HISTORY_DAYS = 730;
 
 // A short-lived token that lets the browser open Plaid's sign-in window.
-async function createLinkToken(userId) {
+// hosted: for linking from the app. Plaid shows its own page, opened in Safari,
+// which then returns to Sprinkles (sprinkles://linked, in Info.plist).
+async function createLinkToken(userId, { hosted = false } = {}) {
   const { data } = await plaid.linkTokenCreate({
     user: { client_user_id: `user-${userId}` },
     client_name: 'Sprinkles',
@@ -87,8 +89,28 @@ async function createLinkToken(userId) {
     transactions: { days_requested: HISTORY_DAYS },
     // Cards only: checking, savings and loans are never offered.
     account_filters: { credit: { account_subtypes: ['credit card'] } },
+    ...(hosted
+      ? { hosted_link: { completion_redirect_uri: 'sprinkles://linked', is_mobile_app: false, url_lifetime_seconds: 1800 } }
+      : {}),
   });
-  return data.link_token;
+  return hosted ? { token: data.link_token, url: data.hosted_link_url } : data.link_token;
+}
+
+// What came of a page opened in Safari: each login it linked, and whether it
+// was closed. Plaid keeps this for six hours.
+async function readLink(linkToken) {
+  const { data } = await plaid.linkTokenGet({ link_token: linkToken });
+  const sessions = data.link_sessions || [];
+  return {
+    logins: sessions
+      .flatMap((s) => (s.results && s.results.item_add_results) || [])
+      .map((r) => ({
+        publicToken: r.public_token,
+        institutionId: (r.institution && r.institution.institution_id) || null,
+        institutionName: (r.institution && r.institution.name) || null,
+      })),
+    ended: sessions.some((s) => s.finished_at),
+  };
 }
 
 // Trades the one-time token from the sign-in window for the lasting one.
@@ -102,5 +124,6 @@ module.exports = {
   listCardAccounts,
   fetchChanges,
   createLinkToken,
+  readLink,
   exchangePublicToken,
 };

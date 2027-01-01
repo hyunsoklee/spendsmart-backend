@@ -39,7 +39,7 @@ const OPEN_MONTH_SAVINGS = `
 
 async function listCards() {
   const { rows } = await pool.query(
-    `SELECT a.id, a.name, a.mask, a.created_at, c.institution_name, c.user_id, u.name AS owner_name
+    `SELECT a.id, a.name, a.mask, a.created_at, a.default_split_user_id, c.institution_name, c.user_id, u.name AS owner_name
      FROM accounts a
      JOIN connections c ON c.id = a.connection_id
      JOIN users u ON u.id = c.user_id
@@ -55,6 +55,7 @@ async function listCards() {
       ownerId: r.user_id,
       ownerName: r.owner_name,
       linkedAt: r.created_at,
+      splitUserId: r.default_split_user_id,
     })),
   };
 }
@@ -70,12 +71,17 @@ async function removalPreview(userId, accountId) {
      ${OPEN_MONTH_SAVINGS}`,
     [accountId]
   );
+  const { rows: held } = await pool.query(
+    'SELECT COUNT(*)::int AS n FROM transactions WHERE account_id = $1 AND removed_at IS NULL',
+    [accountId]
+  );
   // The months those savings were used in, by name, for the sheet's note.
   const months = (rows[0].months || [])
     .filter(Boolean)
     .map((m) => new Date(m).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }));
   return {
     canRemove: card.user_id === userId,
+    charges: held[0].n,
     savingsReturnableCents: rows[0].cents,
     savingsMonths: months,
   };
@@ -139,6 +145,34 @@ async function removeCard(userId, accountId, { keepCharges = true, returnSavings
   return { ...result, dryRun: Boolean(dryRun) };
 }
 
+// Someone is leaving the household: their cards stop updating, and every
+// charge stays. Part of a larger change (db). Returns their card logins, whose
+// access ends once that change is kept.
+async function removePersonsCards(db, userId) {
+  const { rows } = await db.query(
+    "SELECT id FROM connections WHERE user_id = $1 AND status <> 'disconnected'", [userId]);
+  const ids = rows.map((r) => r.id);
+  await db.query(
+    `UPDATE accounts SET removed_at = now(), removed_by = $2, charges_removed = false
+     WHERE connection_id = ANY($1::int[]) AND removed_at IS NULL`,
+    [ids, userId]
+  );
+  return ids;
+}
+
+// Whose new charges a card's are: a person, or null for Shared. Its owner's choice.
+async function setDefaultSplit(userId, accountId, splitUserId) {
+  checkId(accountId);
+  const card = await findCard(pool, accountId);
+  if (card.user_id !== userId) throw httpError(403, 'Only the person who linked this card can change it');
+  if (splitUserId !== null) {
+    const { rows } = await pool.query('SELECT 1 FROM users WHERE id = $1 AND left_at IS NULL', [splitUserId]);
+    if (!rows.length) throw httpError(400, 'Choose Shared or a person');
+  }
+  await pool.query('UPDATE accounts SET default_split_user_id = $2 WHERE id = $1', [accountId, splitUserId]);
+  return { id: accountId, splitUserId };
+}
+
 // A card login with no cards left: end Sprinkles' access at Plaid, then
 // forget its key. If Plaid cannot be reached, the next fetch tries again.
 async function disconnectIfEmpty(connectionId) {
@@ -184,4 +218,6 @@ async function disconnectEmptyLogins() {
   for (const r of rows) await disconnectIfEmpty(r.id);
 }
 
-module.exports = { listCards, removalPreview, removeCard, disconnectEmptyLogins };
+module.exports = {
+  listCards, removalPreview, removeCard, removePersonsCards, setDefaultSplit, disconnectIfEmpty, disconnectEmptyLogins,
+};

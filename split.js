@@ -15,7 +15,7 @@ async function setTransactionSplit(txnId, splitUserId) {
   let splitName = null;
 
   if (splitUserId !== null) {
-    const userRes = await pool.query('SELECT name FROM users WHERE id = $1', [splitUserId]);
+    const userRes = await pool.query('SELECT name FROM users WHERE id = $1 AND left_at IS NULL', [splitUserId]);
     if (!userRes.rows[0]) throw httpError(400, 'Unknown user');
     splitName = userRes.rows[0].name;
   }
@@ -33,7 +33,7 @@ async function setTransactionSplit(txnId, splitUserId) {
 }
 
 async function listUsers() {
-  const { rows } = await pool.query('SELECT id, name FROM users ORDER BY id');
+  const { rows } = await pool.query('SELECT id, name FROM users WHERE left_at IS NULL ORDER BY id');
   return rows;
 }
 

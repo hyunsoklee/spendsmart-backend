@@ -363,7 +363,7 @@ async function identify(req, res, next) {
 // ---------- Invites ----------
 
 // A new code. Any earlier open code from the same person stops working.
-async function createInvite(userId, { role, dryRun = false } = {}) {
+async function createInvite(userId, { role, agreed = false, dryRun = false } = {}) {
   checkRole(role);
   return inTransaction(dryRun, async (db) => {
     const { rows: me } = await db.query(
@@ -373,21 +373,22 @@ async function createInvite(userId, { role, dryRun = false } = {}) {
     if (!me.length) throw httpError(403, 'Only approvers can invite');
 
     // Adding a second approver needs no OK. After that, the other approvers
-    // must agree, which arrives with approvals; until then it is refused.
-    if (role === 'approver') {
+    // must agree first (the invite_approver request, which sets agreed).
+    if (role === 'approver' && !agreed) {
       const { rows: others } = await db.query(
         `SELECT 1 FROM users
          WHERE id <> $1 AND role = 'approver' AND email IS NOT NULL AND left_at IS NULL LIMIT 1`,
         [userId]
       );
       if (others.length) {
-        throw httpError(409, 'Adding another approver needs the other approvers to agree. This is not ready yet.');
+        throw httpError(409, 'Adding another approver needs the other approvers to agree');
       }
     }
 
+    // A new code replaces this person's last one for the same role.
     await db.query(
-      'UPDATE invites SET cancelled_at = now() WHERE created_by = $1 AND used_at IS NULL AND cancelled_at IS NULL',
-      [userId]
+      'UPDATE invites SET cancelled_at = now() WHERE created_by = $1 AND role = $2 AND used_at IS NULL AND cancelled_at IS NULL',
+      [userId, role]
     );
     let code = null;
     for (let i = 0; i < 5 && !code; i++) {
@@ -408,15 +409,17 @@ async function createInvite(userId, { role, dryRun = false } = {}) {
   });
 }
 
-// The code this person shared most recently, if it still works.
+// The codes this person shared that still work, newest first, at most one for
+// each role. invite: the newest, for the app before December 31.
 async function currentInvite(userId) {
   const { rows } = await pool.query(
     `SELECT code, role, expires_at FROM invites
      WHERE created_by = $1 AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
-     ORDER BY id DESC LIMIT 1`,
+     ORDER BY id DESC`,
     [userId]
   );
-  return { invite: rows.length ? { code: rows[0].code, role: rows[0].role, expiresAt: rows[0].expires_at } : null };
+  const invites = rows.map((r) => ({ code: r.code, role: r.role, expiresAt: r.expires_at }));
+  return { invite: invites[0] || null, invites };
 }
 
 // ---------- The household and your own account ----------
@@ -484,6 +487,64 @@ async function changePassword(userId, { currentPassword, newPassword, currentKey
   });
 }
 
+// ---------- A forgotten password ----------
+
+// A code for someone in the household who cannot sign in, made by another
+// approver on their own phone. Shown once; only its hash is kept.
+async function createPasswordCode(userId, forId) {
+  if (forId === userId) throw httpError(400, 'Change your own password under You');
+  return inTransaction(false, async (db) => {
+    const { rows: me } = await db.query(
+      "SELECT 1 FROM users WHERE id = $1 AND role = 'approver' AND left_at IS NULL", [userId]);
+    if (!me.length) throw httpError(403, 'Only approvers can make a code');
+    const { rows: them } = await db.query(
+      'SELECT 1 FROM users WHERE id = $1 AND left_at IS NULL AND email IS NOT NULL', [forId]);
+    if (!them.length) throw httpError(404, 'That person is not in the household');
+    await db.query(
+      'UPDATE password_codes SET cancelled_at = now() WHERE user_id = $1 AND used_at IS NULL AND cancelled_at IS NULL', [forId]);
+    const code = newCode();
+    await db.query('INSERT INTO password_codes (user_id, code_hash, created_by) VALUES ($1, $2, $3)', [forId, hashKey(code), userId]);
+    return { code };
+  });
+}
+
+// Email, the code and a new password. Every other phone signed in as this
+// person is signed out, so a code used by someone else does not go unnoticed.
+async function resetPassword({ email, code, password, from } = {}) {
+  const WRONG = 'That email and code do not match. Ask for a new code.';
+  checkPassword(password);
+  takeTry('reset', from);
+  let cleanedEmail = null;
+  try { cleanedEmail = cleanEmail(email); } catch (_) { throw httpError(404, WRONG); }
+  // Also counted by email, so many addresses cannot share out the tries.
+  takeTry('reset', `email:${cleanedEmail}`);
+  const cleanedCode = cleanCode(code);
+  const hash = await hashPassword(password);
+  const out = await inTransaction(false, async (db) => {
+    const { rows } = await db.query(
+      `SELECT p.id AS code_id, u.id, u.name, u.last_name, u.email, u.role
+       FROM password_codes p
+       JOIN users u ON u.id = p.user_id AND u.left_at IS NULL
+       JOIN users m ON m.id = p.created_by AND m.left_at IS NULL
+       WHERE lower(u.email) = $1 AND p.code_hash = $2
+         AND p.used_at IS NULL AND p.cancelled_at IS NULL AND p.expires_at > now()
+       FOR UPDATE OF p`,
+      [cleanedEmail, hashKey(cleanedCode)]
+    );
+    if (!rows.length) throw httpError(404, WRONG);
+    const user = rows[0];
+    await db.query('UPDATE password_codes SET used_at = now() WHERE id = $1', [user.code_id]);
+    await db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, hash]);
+    await db.query('UPDATE sessions SET ended_at = now() WHERE user_id = $1 AND ended_at IS NULL', [user.id]);
+    const key = await startSession(db, user.id);
+    return { user: publicUser(user), key };
+  });
+  clearFailures('reset', from);
+  clearFailures('reset', `email:${cleanedEmail}`);
+  clearFailures('signin', from);
+  return out;
+}
+
 // Before joining: who shared this code, so the screen can say "Join Hyun".
 // A wrong code counts as a wrong try, like joining.
 async function previewInvite({ code, from } = {}) {
@@ -512,6 +573,8 @@ module.exports = {
   identify,
   createInvite,
   currentInvite,
+  createPasswordCode,
+  resetPassword,
   listHousehold,
   changeName,
   changeEmail,

@@ -1,10 +1,11 @@
 // linking.js
 // Links a bank and records the connection and its cards.
-// Used only by the link page, which is served only to this Mac.
+// Used by the link page, which is served only to the machine Sprinkles runs on,
+// and by the app (startLink, finishLink), for a person's own card logins.
 
 const pool = require('./db');
 const adapter = require('./sync/plaidAdapter');
-const { encryptToken } = require('./tokenCrypto');
+const { encryptToken, decryptToken } = require('./tokenCrypto');
 const { syncConnection } = require('./sync/syncConnection');
 
 // An error the page can show as a plain message, with a status code.
@@ -16,7 +17,7 @@ function pageError(status, message, code) {
 }
 
 async function listPeople() {
-  const { rows } = await pool.query('SELECT * FROM users ORDER BY id');
+  const { rows } = await pool.query('SELECT id, name FROM users WHERE left_at IS NULL ORDER BY id');
   return rows.map((u) => ({ id: u.id, name: u.name || `User ${u.id}` }));
 }
 
@@ -153,7 +154,108 @@ async function fetchCharges(connectionId) {
   return syncConnection(connectionId);
 }
 
+// ---------- From the app ----------
+
+// The address of Plaid's own page, for one person's login.
+async function startLink(userId) {
+  const { token, url } = await adapter.createLinkToken(userId, { hosted: true });
+  if (!url) throw pageError(502, 'Linking is not available right now');
+  await pool.query(
+    "UPDATE card_links SET status = 'closed', link_token = NULL WHERE started_at < now() - interval '7 hours' AND status <> 'done'"
+  );
+  await pool.query('INSERT INTO card_links (user_id, link_token) VALUES ($1, $2)', [userId, encryptToken(token)]);
+  return { url };
+}
+
+// Back in the app: saves what was linked. Returns
+//   { state: 'none' }       nothing was started, or it was left without linking
+//   { state: 'open' }       Plaid's page has not been finished yet
+//   { state: 'done', bank, cards, already }
+//     cards    the new cards, still without charges, so each one's new
+//              charges can be given to a person first
+//     already  cards somebody has linked before; these are left out, so no
+//              charge counts twice
+async function finishLink(userId) {
+  const { rows } = await pool.query(
+    `SELECT id, link_token FROM card_links
+     WHERE user_id = $1 AND status = 'open' AND started_at > now() - interval '7 hours' ORDER BY id DESC`,
+    [userId]
+  );
+  let open = false;
+  for (const link of rows) {
+    const { logins, ended } = await adapter.readLink(decryptToken(link.link_token));
+    if (logins.length === 0) {
+      if (ended) await pool.query("UPDATE card_links SET status = 'closed', link_token = NULL WHERE id = $1", [link.id]);
+      else open = true;
+      continue;
+    }
+    // Only one caller saves it, however many ask at once.
+    const { rowCount } = await pool.query(
+      "UPDATE card_links SET status = 'saving' WHERE id = $1 AND status = 'open'", [link.id]);
+    if (rowCount === 0) { open = true; continue; }
+    try {
+      const saved = [];
+      for (const login of logins) saved.push(await saveLogin(userId, login));
+      await pool.query("UPDATE card_links SET status = 'done', link_token = NULL WHERE id = $1", [link.id]);
+      return {
+        state: 'done',
+        bank: saved.map((s) => s.bank).join(' and '),
+        cards: saved.flatMap((s) => s.cards),
+        already: saved.flatMap((s) => s.already),
+      };
+    } catch (err) {
+      await pool.query(
+        "UPDATE card_links SET status = $2 WHERE id = $1", [link.id, err.status === 409 ? 'closed' : 'open']);
+      throw err;
+    }
+  }
+  return { state: open ? 'open' : 'none' };
+}
+
+async function saveLogin(userId, { publicToken, institutionId, institutionName }) {
+  const bank = institutionName || 'Your bank';
+  // The same person's login at the same bank, again: nothing new to save.
+  const { rows: same } = await pool.query(
+    `SELECT 1 FROM connections WHERE provider = $1 AND institution_id = $2 AND user_id = $3 AND status <> 'disconnected' LIMIT 1`,
+    [adapter.PROVIDER, institutionId, userId]
+  );
+  if (same.length) throw pageError(409, `You have already linked ${bank}`, 'ALREADY_LINKED');
+
+  const { connectionId } = await startConnection({ userId, publicToken, institutionId, institutionName, allowDuplicate: true });
+  // A card two people both see at the bank: whoever linked it first keeps it.
+  const { rows: twice } = await pool.query(
+    `UPDATE accounts n SET removed_at = now(), charges_removed = true
+     FROM accounts o JOIN connections c ON c.id = o.connection_id
+     WHERE n.connection_id = $1 AND o.connection_id <> $1 AND o.removed_at IS NULL
+       AND c.institution_id = $2 AND o.mask IS NOT NULL AND o.mask = n.mask
+     RETURNING n.name, n.mask`,
+    [connectionId, institutionId]
+  );
+  const { rows: cards } = await pool.query(
+    'SELECT id, name, mask FROM accounts WHERE connection_id = $1 AND removed_at IS NULL ORDER BY id', [connectionId]);
+  return { bank, connectionId, cards, already: twice };
+}
+
+// The charges of someone's newly linked cards. The bank takes a while to hand
+// over the first ones, so this looks again a few times.
+const LOOK_AGAIN = [0, 30, 120, 600, 1800]; // seconds
+async function fetchNewCards(userId) {
+  const { rows } = await pool.query(
+    "SELECT id FROM connections WHERE user_id = $1 AND status = 'active' AND created_at > now() - interval '7 hours'", [userId]);
+  for (const c of rows) {
+    for (const s of LOOK_AGAIN) {
+      setTimeout(() => {
+        syncConnection(c.id).catch((err) => console.error('Fetching a new card failed:', err.message));
+      }, s * 1000).unref();
+    }
+  }
+  return { fetching: rows.length };
+}
+
 module.exports = {
+  startLink,
+  finishLink,
+  fetchNewCards,
   getLinkStatus,
   createLinkToken,
   startConnection,

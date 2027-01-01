@@ -18,6 +18,8 @@
 //                             skip     optional: people not to ask (user ids)
 //   apply(payload, userId)  makes the change, with the same code as today, and
 //                           returns what the route has always returned
+//   everyone                optional: true when every other approver must
+//                           agree, also those not ticked under Approvals
 //   removes(payload)        optional: what no longer exists once applied, so
 //                           waiting requests about it are dropped
 
@@ -29,6 +31,8 @@ const monthClose = require('./monthclose');
 const household = require('./household');
 const passes = require('./passes');
 const splits = require('./splits');
+const members = require('./members');
+const auth = require('./auth');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -582,6 +586,73 @@ const KINDS = {
       };
     },
     apply: ({ timeZone }) => household.setTimeZone(timeZone),
+  },
+
+  // Someone becomes an approver, or view only. payload: { id, role }
+  person_role: {
+    everyone: true,
+    async check({ id, role }) {
+      const r = await members.setRole(id, role, { dryRun: true });
+      return {
+        needsOk: r.was !== r.role,
+        title: role === 'approver' ? `Make ${r.name} an approver` : `Make ${r.name} view only`,
+        detail: r.was === 'approver' ? 'Now an approver' : 'Now view only',
+        key: `person_role:${id}`,
+        about: [`person:${id}`],
+      };
+    },
+    apply: ({ id, role }) => members.setRole(id, role),
+  },
+
+  // Someone is removed. Leaving needs no OK, so it is not here. payload: { id }
+  person_remove: {
+    everyone: true,
+    async check({ id }, userId) {
+      if (id === userId) throw httpError(400, 'Leave the household instead');
+      const r = await members.takeOut(id, { dryRun: true });
+      return {
+        title: `Remove ${r.name} from the household`,
+        detail: r.cards ? `${r.name}'s cards stop updating · Charges so far stay` : '',
+        key: `person_remove:${id}`,
+        about: [`person:${id}`],
+      };
+    },
+    apply: ({ id }) => members.takeOut(id),
+    removes: ({ id }) => [`person:${id}`],
+  },
+
+  // Who must agree to changes. Giving up your own say needs no OK.
+  // payload: { ids }
+  approvals: {
+    everyone: true,
+    async check({ ids }, userId) {
+      const r = await members.setApprovals(ids, { dryRun: true });
+      const moved = r.approvers.filter((p) => p.approval_needed !== ids.includes(p.id));
+      const before = r.approvers.filter((p) => p.approval_needed).map((p) => p.id);
+      const words = (list) => {
+        const named = r.approvers.filter((p) => list.includes(p.id)).map((p) => p.name);
+        if (named.length === r.approvers.length) return 'all approvers';
+        return named.length === 0 ? 'no one' : named.length === 1 ? `${named[0]} only` : named.join(' and ');
+      };
+      return {
+        needsOk: moved.some((p) => p.id !== userId || ids.includes(p.id)),
+        title: `Change approvals to ${words(ids)}`,
+        detail: `Now ${words(before)}`,
+        key: 'approvals',
+        about: ['approvals'],
+      };
+    },
+    apply: ({ ids }) => members.setApprovals(ids),
+  },
+
+  // Another approver joins: the code is made once the others agree, and shows
+  // on the Invite page of the person who asked. payload: {}
+  invite_approver: {
+    everyone: true,
+    async check() {
+      return { title: 'Invite another approver', detail: 'Changes budgets and savings, and approves', key: 'invite_approver', about: ['invite'] };
+    },
+    apply: (payload, userId) => auth.createInvite(userId, { role: 'approver', agreed: true }),
   },
 };
 

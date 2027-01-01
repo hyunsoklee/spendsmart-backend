@@ -71,8 +71,13 @@ async function inTransaction(work) {
   }
 }
 
-// An approver whose OK is still needed (w is the users row).
-const STILL_COUNTS = `w.role = 'approver' AND w.approval_needed AND w.left_at IS NULL AND w.email IS NOT NULL`;
+// Changes to the household itself need every other approver, ticked under
+// Approvals or not.
+const EVERYONES = Object.keys(KINDS).filter((k) => KINDS[k].everyone);
+
+// An approver whose OK is still needed (w is the users row, r the request).
+const HERE = `w.role = 'approver' AND w.left_at IS NULL AND w.email IS NOT NULL`;
+const STILL_COUNTS = `${HERE} AND (w.approval_needed OR r.kind IN (${EVERYONES.map((k) => `'${k}'`).join(', ')}))`;
 
 // Someone asked who still counts and has not yet said yes (r is the request).
 const NOT_YET_AGREED = `
@@ -80,11 +85,12 @@ const NOT_YET_AGREED = `
   JOIN users w ON w.id = a.user_id
   WHERE a.request_id = r.id AND a.answer IS DISTINCT FROM 'approve' AND ${STILL_COUNTS}`;
 
-// The approvers who must agree to a change asked by userId.
-async function approversToAsk(db, userId) {
+// The approvers who must agree to a change of this kind asked by userId.
+async function approversToAsk(db, userId, kindName = null) {
   const { rows } = await db.query(
-    `SELECT w.id, w.name FROM users w WHERE ${STILL_COUNTS} AND w.id <> $1 ORDER BY w.id`,
-    [userId]
+    `SELECT w.id, w.name FROM users w
+     WHERE ${HERE} AND (w.approval_needed OR $2) AND w.id <> $1 ORDER BY w.id`,
+    [userId, EVERYONES.includes(kindName)]
   );
   return rows;
 }
@@ -99,7 +105,7 @@ async function changeOrAsk(kindName, payload, userId) {
   if (!kind) throw new Error(`Unknown kind of change: ${kindName}`);
   checkUser(userId);
 
-  const others = await approversToAsk(pool, userId);
+  const others = await approversToAsk(pool, userId, kindName);
   if (others.length > 0) {
     const info = await kind.check(payload, userId);
     const skip = new Set(info.skip || []);
@@ -168,7 +174,7 @@ async function store(kindName, payload, info, userId) {
   const kept = info.payload || payload;
   const skip = new Set(info.skip || []);
   const id = await inTransaction(async (client) => {
-    const askNow = (await approversToAsk(client, userId)).filter((p) => !skip.has(p.id));
+    const askNow = (await approversToAsk(client, userId, kindName)).filter((p) => !skip.has(p.id));
     // The same person asking again for the same thing replaces the older
     // request, and clears a decline of it from their list.
     await client.query(
@@ -439,8 +445,8 @@ async function answer(id, userId, value) {
     // Saying yes twice is fine; changing an answer is not.
     const { rowCount } = await client.query(
       `UPDATE change_request_answers a SET answer = $3, answered_at = COALESCE(a.answered_at, now())
-       FROM users w
-       WHERE a.request_id = $1 AND a.user_id = $2 AND w.id = a.user_id
+       FROM users w, change_requests r
+       WHERE a.request_id = $1 AND a.user_id = $2 AND w.id = a.user_id AND r.id = a.request_id
          AND (a.answer IS NULL OR a.answer = $3) AND ${STILL_COUNTS}`,
       [id, userId, value]
     );
@@ -699,7 +705,17 @@ async function listRequests(userId) {
   };
 }
 
+// What waits about the household itself, for the Account sheet: what it is
+// about ('person:2', 'approvals', 'invite', 'time_zone') and whose OK it needs.
+async function waitingForHousehold(userId) {
+  const rows = await readRequests(userId, "r.status = 'waiting' AND r.kind = ANY($2::text[])", [[...EVERYONES, 'time_zone']]);
+  return rows.map((r) => ({
+    id: r.id, about: r.kind === 'time_zone' ? 'time_zone' : r.about[0], title: r.title, askedBy: r.asked_by, waitingFor: r.waiting_for,
+  }));
+}
+
 module.exports = {
+  waitingForHousehold,
   changeOrAsk, listRequests, approve, decline, counter, cancel, markSeen,
   endPass: (id, userId) => passes.end(id, checkUser(userId)),
   passSeen: (id, userId) => passes.markSeen(id, checkUser(userId)),
