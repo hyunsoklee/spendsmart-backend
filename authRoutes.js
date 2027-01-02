@@ -17,6 +17,8 @@ const requests = require('./requests');
 const sameCharge = require('./sameCharge');
 const members = require('./members');
 const linking = require('./linking');
+const assistants = require('./assistants');
+const { ADDRESS } = require('./assistantAuth');
 
 function send(label, work, { needsUser = true } = {}) {
   return async (req, res) => {
@@ -137,6 +139,12 @@ signedIn.post('/api/cards/:id/sign-in', send('Sign in again', (req) => linking.o
 signedIn.post('/api/cards/:id/sign-in/finish', send('Finish sign-in', (req) => linking.finishLogin(req.user.id, cardId(req))));
 signedIn.post('/api/cards/:id/add', send('Add a card', (req) => linking.openLogin(req.user.id, cardId(req), { addCards: true })));
 signedIn.post('/api/cards/:id/add/finish', send('Finish adding', (req) => linking.finishLogin(req.user.id, cardId(req), { addCards: true })));
+
+// AI assistants (assistants.js). The first connection to each needs an OK.
+signedIn.get('/api/assistants', send('Assistants', () => assistants.list(ADDRESS)));
+signedIn.post('/api/assistants/:key/ask', ask('Ask for an assistant', 'assistant', (req) => ({ platform: assistants.platformOf(req.params.key).key })));
+signedIn.post('/api/assistants/:key/code', send('Assistant code', (req) => assistants.makeCode(req.params.key, req.user.id)));
+signedIn.post('/api/assistants/:key/disconnect', send('Disconnect an assistant', (req) => assistants.disconnect(req.params.key)));
 
 // A charge that may be the same as one from a removed card.
 signedIn.get('/api/transactions/:id/same', send('Same charge', (req) => sameCharge.getPair(req.params.id)));

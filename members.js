@@ -9,6 +9,7 @@
 
 const pool = require('./db');
 const cards = require('./cards');
+const assistants = require('./assistants');
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -111,6 +112,7 @@ async function takeOut(id, { keepCharges = true, by = id, dryRun = false } = {})
     const connections = await cards.removePersonsCards(db, id, { keepCharges });
     await endWhatApproversHold(db, id);
     await db.query('UPDATE sessions SET ended_at = now() WHERE user_id = $1 AND ended_at IS NULL', [id]);
+    await assistants.endPersons(db, id);
     await db.query(
       'UPDATE password_codes SET cancelled_at = now() WHERE user_id = $1 AND used_at IS NULL AND cancelled_at IS NULL', [id]);
     // New charges on someone else's card no longer go to them.

@@ -32,6 +32,7 @@ const household = require('./household');
 const passes = require('./passes');
 const splits = require('./splits');
 const members = require('./members');
+const assistants = require('./assistants');
 const auth = require('./auth');
 
 function httpError(status, message) {
@@ -649,6 +650,23 @@ const KINDS = {
       };
     },
     apply: ({ ids }) => members.setApprovals(ids),
+  },
+
+  // An AI assistant may read everything the app shows, which then goes to the
+  // company that makes it. Once per company, for everyone. payload: { platform }
+  assistant: {
+    everyone: true,
+    async check({ platform }) {
+      const p = assistants.platformOf(platform);
+      return {
+        needsOk: !(await assistants.isAgreed(pool, platform)),
+        title: `Connect Sprinkles to ${p.name}`,
+        detail: `Reads categories, savings and everyone's charges, with store names · This goes to ${p.company} · It cannot change anything`,
+        key: `assistant:${platform}`,
+        about: [`assistant:${platform}`],
+      };
+    },
+    apply: ({ platform }, userId) => assistants.agree(platform, userId),
   },
 
   // Another approver joins: the code is made once the others agree, and shows

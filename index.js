@@ -13,6 +13,10 @@ app.set('trust proxy', trustProxy);
 app.use('/api', require('./apiKey'));
 app.use(express.json());
 
+// AI assistants ask from outside, without the shared key. They have a sign-in
+// of their own, and can only read (assistantRoutes.js).
+app.use(require('./assistantRoutes'));
+
 // Accounts (authRoutes.js). Creating an account, signing in and joining come
 // first, so an old key on the phone never blocks them. Then the phone's key
 // tells who is asking, and a view-only person cannot change anything.

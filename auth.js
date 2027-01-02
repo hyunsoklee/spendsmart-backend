@@ -564,6 +564,8 @@ async function previewInvite({ code, from } = {}) {
 }
 
 module.exports = {
+  // for assistants.js and assistantAuth.js
+  httpError, inTransaction, CODE_LETTERS, CODE_LENGTH, takeTry, giveTryBack,
   createAccount,
   signIn,
   join,
