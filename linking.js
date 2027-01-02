@@ -160,11 +160,17 @@ async function fetchCharges(connectionId) {
 async function startLink(userId) {
   const { token, url } = await adapter.createLinkToken(userId, { hosted: true });
   if (!url) throw pageError(502, 'Linking is not available right now');
+  await rememberPage(userId, token, null);
+  return { url };
+}
+
+// Plaid's page that was opened, until it is finished or too old to read.
+async function rememberPage(userId, token, connectionId) {
   await pool.query(
     "UPDATE card_links SET status = 'closed', link_token = NULL WHERE started_at < now() - interval '7 hours' AND status <> 'done'"
   );
-  await pool.query('INSERT INTO card_links (user_id, link_token) VALUES ($1, $2)', [userId, encryptToken(token)]);
-  return { url };
+  await pool.query(
+    'INSERT INTO card_links (user_id, link_token, connection_id) VALUES ($1, $2, $3)', [userId, encryptToken(token), connectionId]);
 }
 
 // Back in the app: saves what was linked. Returns
@@ -178,7 +184,7 @@ async function startLink(userId) {
 async function finishLink(userId) {
   const { rows } = await pool.query(
     `SELECT id, link_token FROM card_links
-     WHERE user_id = $1 AND status = 'open' AND started_at > now() - interval '7 hours' ORDER BY id DESC`,
+     WHERE user_id = $1 AND connection_id IS NULL AND status = 'open' AND started_at > now() - interval '7 hours' ORDER BY id DESC`,
     [userId]
   );
   let open = false;
@@ -222,39 +228,120 @@ async function saveLogin(userId, { publicToken, institutionId, institutionName }
   if (same.length) throw pageError(409, `You have already linked ${bank}`, 'ALREADY_LINKED');
 
   const { connectionId } = await startConnection({ userId, publicToken, institutionId, institutionName, allowDuplicate: true });
-  // A card two people both see at the bank: whoever linked it first keeps it.
-  const { rows: twice } = await pool.query(
-    `UPDATE accounts n SET removed_at = now(), charges_removed = true
-     FROM accounts o JOIN connections c ON c.id = o.connection_id
-     WHERE n.connection_id = $1 AND o.connection_id <> $1 AND o.removed_at IS NULL
-       AND c.institution_id = $2 AND o.mask IS NOT NULL AND o.mask = n.mask
-     RETURNING n.name, n.mask`,
-    [connectionId, institutionId]
-  );
+  const twice = await leaveOutTwice(connectionId, institutionId);
   const { rows: cards } = await pool.query(
     'SELECT id, name, mask FROM accounts WHERE connection_id = $1 AND removed_at IS NULL ORDER BY id', [connectionId]);
   return { bank, connectionId, cards, already: twice };
 }
 
+// A card two people both see at the bank: whoever linked it first keeps it.
+async function leaveOutTwice(connectionId, institutionId) {
+  const { rows } = await pool.query(
+    `UPDATE accounts n SET removed_at = now(), charges_removed = true
+     FROM accounts o JOIN connections c ON c.id = o.connection_id
+     WHERE n.connection_id = $1 AND n.removed_at IS NULL AND o.connection_id <> $1 AND o.removed_at IS NULL
+       AND c.institution_id = $2 AND o.mask IS NOT NULL AND o.mask = n.mask
+     RETURNING n.name, n.mask`,
+    [connectionId, institutionId]
+  );
+  return rows;
+}
+
+// ---------- A login that is linked already ----------
+
+// The login of one of this person's own cards.
+async function ownLogin(userId, cardId) {
+  const { rows } = await pool.query(
+    `SELECT c.id, c.user_id, c.access_token, c.institution_id, COALESCE(c.institution_name, 'Your bank') AS bank
+     FROM accounts a JOIN connections c ON c.id = a.connection_id
+     WHERE a.id = $1 AND a.removed_at IS NULL AND c.status <> 'disconnected'`,
+    [Number.isInteger(cardId) && cardId > 0 ? cardId : 0]
+  );
+  if (!rows.length) throw pageError(404, 'That card does not exist');
+  if (rows[0].user_id !== userId) throw pageError(403, 'Only the person who linked this card can sign in');
+  return { ...rows[0], token: decryptToken(rows[0].access_token) };
+}
+
+// The address of Plaid's page to sign in again, or to add another card.
+async function openLogin(userId, cardId, { addCards = false } = {}) {
+  const login = await ownLogin(userId, cardId);
+  const { token, url } = await adapter.createLoginPage(userId, login.token, { addCards });
+  if (!url) throw pageError(502, 'Signing in is not available right now');
+  await rememberPage(userId, token, login.id);
+  return { url };
+}
+
+// Back in the app. The same answers as finishLink. A bank may offer its list
+// of cards when signing in again too, so a new card can come from either.
+async function finishLogin(userId, cardId, { addCards = false } = {}) {
+  const login = await ownLogin(userId, cardId);
+  const { rows } = await pool.query(
+    `SELECT id, link_token, started_at FROM card_links
+     WHERE user_id = $1 AND connection_id = $2 AND status = 'open' AND started_at > now() - interval '7 hours'
+     ORDER BY id DESC LIMIT 1`,
+    [userId, login.id]
+  );
+  if (!rows.length) return { state: 'none' };
+  const page = rows[0];
+  const close = () => pool.query(
+    "UPDATE card_links SET status = 'closed', link_token = NULL WHERE connection_id = $1 AND status = 'open'", [login.id]);
+  // Not done yet, or closed without doing it.
+  const notYet = async () => {
+    const { ended } = await adapter.readLink(decryptToken(page.link_token));
+    if (!ended) return { state: 'open' };
+    await close();
+    return { state: 'none' };
+  };
+
+  const { signInNeeded } = await adapter.loginState(login.token);
+  if (signInNeeded) return notYet();
+
+  for (const c of await adapter.listCardAccounts(login.token)) {
+    await pool.query(
+      `INSERT INTO accounts (connection_id, provider_account_id, name, mask) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (connection_id, provider_account_id) DO NOTHING`,
+      [login.id, c.providerAccountId, c.name, c.mask]
+    );
+  }
+  const already = await leaveOutTwice(login.id, login.institution_id);
+  // A fetch in between may have saved it first, so the time decides what is new.
+  const { rows: cards } = await pool.query(
+    `SELECT id, name, mask FROM accounts
+     WHERE connection_id = $1 AND removed_at IS NULL AND created_at >= $2 ORDER BY id`,
+    [login.id, page.started_at]
+  );
+  if (addCards && cards.length === 0 && already.length === 0) return notYet();
+
+  await close();
+  await pool.query('UPDATE connections SET sign_in_asked_at = NULL WHERE id = $1', [login.id]);
+  // With a new card, its charges wait until the app knows whose they are.
+  if (cards.length === 0) lookAgain(login.id);
+  return { state: 'done', bank: login.bank, cards, already };
+}
+
 // The charges of someone's newly linked cards. The bank takes a while to hand
 // over the first ones, so this looks again a few times.
 const LOOK_AGAIN = [0, 30, 120, 600, 1800]; // seconds
+function lookAgain(connectionId) {
+  for (const s of LOOK_AGAIN) {
+    setTimeout(() => {
+      syncConnection(connectionId).catch((err) => console.error('Fetching a new card failed:', err.message));
+    }, s * 1000).unref();
+  }
+}
 async function fetchNewCards(userId) {
   const { rows } = await pool.query(
-    "SELECT id FROM connections WHERE user_id = $1 AND status = 'active' AND created_at > now() - interval '7 hours'", [userId]);
-  for (const c of rows) {
-    for (const s of LOOK_AGAIN) {
-      setTimeout(() => {
-        syncConnection(c.id).catch((err) => console.error('Fetching a new card failed:', err.message));
-      }, s * 1000).unref();
-    }
-  }
+    `SELECT DISTINCT c.id FROM connections c JOIN accounts a ON a.connection_id = c.id
+     WHERE c.user_id = $1 AND c.status = 'active' AND a.removed_at IS NULL AND a.created_at > now() - interval '7 hours'`, [userId]);
+  rows.forEach((c) => lookAgain(c.id));
   return { fetching: rows.length };
 }
 
 module.exports = {
   startLink,
   finishLink,
+  openLogin,
+  finishLogin,
   fetchNewCards,
   getLinkStatus,
   createLinkToken,

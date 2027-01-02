@@ -39,7 +39,8 @@ const OPEN_MONTH_SAVINGS = `
 
 async function listCards() {
   const { rows } = await pool.query(
-    `SELECT a.id, a.name, a.mask, a.created_at, a.default_split_user_id, c.institution_name, c.user_id, u.name AS owner_name
+    `SELECT a.id, a.name, a.mask, a.created_at, a.default_split_user_id, c.institution_name, c.user_id, u.name AS owner_name,
+            c.sign_in_asked_at IS NOT NULL AS sign_in_again, COALESCE(c.bank_updated_at, c.last_synced_at) AS updated_at
      FROM accounts a
      JOIN connections c ON c.id = a.connection_id
      JOIN users u ON u.id = c.user_id
@@ -56,6 +57,9 @@ async function listCards() {
       ownerName: r.owner_name,
       linkedAt: r.created_at,
       splitUserId: r.default_split_user_id,
+      // The bank asks for a new sign-in; no charges since updatedAt.
+      signInAgain: r.sign_in_again,
+      updatedAt: r.updated_at,
     })),
   };
 }

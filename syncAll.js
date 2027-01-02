@@ -13,11 +13,15 @@ let running = null; // the fetch in progress, if any
 
 // How fresh the numbers are: the least recently fetched bank decides.
 // null means there are no banks, or one has never been fetched.
+// A bank that asks for a new sign-in has a line of its own on Home, so it does
+// not hold back the time of the others. It is still tried each time, and
+// triedAt counts that, so it does not cause a fetch on every opening.
 async function getFreshness() {
   const { rows } = await pool.query(
     `SELECT COUNT(*) AS banks,
-            COUNT(last_synced_at) AS fetched_before,
-            MIN(last_synced_at) AS oldest
+            COUNT(COALESCE(sign_in_asked_at, last_synced_at)) AS fetched_before,
+            COALESCE(MIN(last_synced_at) FILTER (WHERE sign_in_asked_at IS NULL), MIN(last_synced_at)) AS oldest,
+            MIN(GREATEST(last_synced_at, sign_in_asked_at)) AS tried
      FROM connections
      WHERE status = 'active'`
   );
@@ -26,6 +30,7 @@ async function getFreshness() {
   return {
     banks,
     lastSyncedAt: everyBankFetched ? rows[0].oldest : null,
+    triedAt: everyBankFetched ? rows[0].tried : null,
   };
 }
 
@@ -63,8 +68,8 @@ async function refreshFromBanks(ifOlderThanMinutes) {
     return { fetched: false, banks: 0, failed: 0, lastSyncedAt: null };
   }
 
-  const ageMinutes = before.lastSyncedAt
-    ? (Date.now() - new Date(before.lastSyncedAt).getTime()) / 60000
+  const ageMinutes = before.triedAt
+    ? (Date.now() - new Date(before.triedAt).getTime()) / 60000
     : Infinity;
 
   if (ageMinutes < limit && !running) {

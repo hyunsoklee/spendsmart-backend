@@ -132,6 +132,12 @@ signedIn.post('/api/cards/link', send('Link', (req) => linking.startLink(req.use
 signedIn.post('/api/cards/link/finish', send('Finish link', (req) => linking.finishLink(req.user.id)));
 signedIn.post('/api/cards/link/fetch', send('Fetch new cards', (req) => linking.fetchNewCards(req.user.id)));
 
+// A card login that is linked already: signing in again, or another card.
+signedIn.post('/api/cards/:id/sign-in', send('Sign in again', (req) => linking.openLogin(req.user.id, cardId(req))));
+signedIn.post('/api/cards/:id/sign-in/finish', send('Finish sign-in', (req) => linking.finishLogin(req.user.id, cardId(req))));
+signedIn.post('/api/cards/:id/add', send('Add a card', (req) => linking.openLogin(req.user.id, cardId(req), { addCards: true })));
+signedIn.post('/api/cards/:id/add/finish', send('Finish adding', (req) => linking.finishLogin(req.user.id, cardId(req), { addCards: true })));
+
 // A charge that may be the same as one from a removed card.
 signedIn.get('/api/transactions/:id/same', send('Same charge', (req) => sameCharge.getPair(req.params.id)));
 
@@ -139,8 +145,9 @@ signedIn.post('/api/transactions/:id/same', send('Settle same charge', (req, b) 
   sameCharge.settle(req.params.id, { keep: b.keep })));
 
 // Mounted on /api, after identify. A viewer may read, sign out and change
-// their own name, email and password, and leave; nothing else that changes data.
-const OPEN_TO_VIEWERS = /^\/((auth|account)\/|household\/leave$)/;
+// their own name, email and password, sign in to their own bank again, and
+// leave; nothing else that changes data.
+const OPEN_TO_VIEWERS = /^\/((auth|account)\/|household\/leave$|cards\/\d+\/sign-in(\/finish)?$)/;
 function viewersRead(req, res, next) {
   if (req.user && req.user.role !== 'approver' && req.method !== 'GET' && !OPEN_TO_VIEWERS.test(req.path)) {
     return res.status(403).json({ error: 'View only', code: 'view_only' });

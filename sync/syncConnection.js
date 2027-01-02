@@ -12,7 +12,27 @@ const adapters = {
   plaid: require('./plaidAdapter'),
 };
 
+// Fetches one connection, and keeps track of whether its bank asks for a new
+// sign-in. The bank can also be fine again by itself, so every fetch looks.
 async function syncConnection(connectionId) {
+  try {
+    return await fetchConnection(connectionId);
+  } catch (err) {
+    if (Object.values(adapters).some((a) => a.needsSignIn(err))) await markLogin(connectionId, { signInNeeded: true });
+    throw err;
+  }
+}
+
+async function markLogin(connectionId, { signInNeeded, bankUpdatedAt = null }) {
+  await pool.query(
+    `UPDATE connections
+     SET sign_in_asked_at = CASE WHEN $2 THEN now() END, bank_updated_at = COALESCE($3, bank_updated_at)
+     WHERE id = $1`,
+    [connectionId, signInNeeded, bankUpdatedAt]
+  );
+}
+
+async function fetchConnection(connectionId) {
   const connRes = await pool.query('SELECT * FROM connections WHERE id = $1', [connectionId]);
   const conn = connRes.rows[0];
   if (!conn) throw new Error(`Connection ${connectionId} not found`);
@@ -23,6 +43,10 @@ async function syncConnection(connectionId) {
   // 1. Card accounts: insert new ones, refresh names on existing ones.
     // The token is stored encrypted. Decrypt it only for this sync.
   const accessToken = decryptToken(conn.access_token);
+  // Asked first: Plaid can go on answering with what it already has. When this
+  // question itself fails, the charges are still fetched.
+  const state = await adapter.loginState(accessToken).catch(() => null);
+  if (state) await markLogin(conn.id, state);
   const cards = await adapter.listCardAccounts(accessToken);
   const accountByProviderId = new Map();
   for (const c of cards) {

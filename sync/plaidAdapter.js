@@ -72,9 +72,29 @@ async function fetchChanges(accessToken, cursor) {
   return { added, modified, removed, nextCursor };
 }
 
+// How a login stands with its bank: whether the bank asks for a new sign-in,
+// and when Plaid last got its charges from the bank.
+async function loginState(accessToken) {
+  const { data } = await plaid.itemGet({ access_token: accessToken });
+  const error = data.item && data.item.error;
+  const charges = data.status && data.status.transactions;
+  return {
+    signInNeeded: Boolean(error && error.error_code === SIGN_IN_AGAIN),
+    bankUpdatedAt: (charges && charges.last_successful_update) || null,
+  };
+}
+
+// Plaid refused a request because the bank asks for a new sign-in.
+const SIGN_IN_AGAIN = 'ITEM_LOGIN_REQUIRED';
+function needsSignIn(err) {
+  return Boolean(err && err.response && err.response.data && err.response.data.error_code === SIGN_IN_AGAIN);
+}
+
 // How far back to fetch charges when a bank is first linked: Plaid's maximum.
 // Plaid does not allow this to be changed after a connection is created.
 const HISTORY_DAYS = 730;
+
+const HOSTED = { completion_redirect_uri: 'sprinkles://linked', is_mobile_app: false, url_lifetime_seconds: 1800 };
 
 // A short-lived token that lets the browser open Plaid's sign-in window.
 // hosted: for linking from the app. Plaid shows its own page, opened in Safari,
@@ -90,10 +110,28 @@ async function createLinkToken(userId, { hosted = false } = {}) {
     // Cards only: checking, savings and loans are never offered.
     account_filters: { credit: { account_subtypes: ['credit card'] } },
     ...(hosted
-      ? { hosted_link: { completion_redirect_uri: 'sprinkles://linked', is_mobile_app: false, url_lifetime_seconds: 1800 } }
+      ? { hosted_link: HOSTED }
       : {}),
   });
   return hosted ? { token: data.link_token, url: data.hosted_link_url } : data.link_token;
+}
+
+// The same page for a login that is linked already: to sign in again, or
+// (addCards) to choose another card at that bank. The login's lasting token
+// stays the same, so there is nothing to trade afterwards.
+async function createLoginPage(userId, accessToken, { addCards = false } = {}) {
+  const { data } = await plaid.linkTokenCreate({
+    user: { client_user_id: `user-${userId}` },
+    client_name: 'Sprinkles',
+    country_codes: ['US'],
+    language: 'en',
+    access_token: accessToken,
+    ...(addCards
+      ? { update: { account_selection_enabled: true }, account_filters: { credit: { account_subtypes: ['credit card'] } } }
+      : {}),
+    hosted_link: HOSTED,
+  });
+  return { token: data.link_token, url: data.hosted_link_url };
 }
 
 // What came of a page opened in Safari: each login it linked, and whether it
@@ -123,7 +161,10 @@ module.exports = {
   PROVIDER,
   listCardAccounts,
   fetchChanges,
+  loginState,
+  needsSignIn,
   createLinkToken,
+  createLoginPage,
   readLink,
   exchangePublicToken,
 };
