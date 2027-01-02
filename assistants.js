@@ -25,14 +25,14 @@ const PLATFORMS = {
     name: 'Claude',
     company: 'Anthropic',
     site: 'claude.ai',
-    where: 'Customize, Connectors, then Add custom connector',
+    where: 'Plugins, Add, then Add custom connector',
     returnsTo: exact('https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'),
   },
   chatgpt: {
     name: 'ChatGPT',
     company: 'OpenAI',
-    site: 'chatgpt.com/plugins',
-    where: 'Add, then Create custom MCP server',
+    site: 'chatgpt.com',
+    where: 'Plugins, +, then Add custom MCP server',
     returnsTo: (url) =>
       url === 'https://chatgpt.com/connector_platform_oauth_redirect' ||
       /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,100}$/.test(url),
