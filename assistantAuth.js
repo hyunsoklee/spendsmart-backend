@@ -241,8 +241,10 @@ function page(body) {
 <meta name="robots" content="noindex"><title>Sprinkles</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
 }
 
+// The last line: a link made in someone else's assistant would connect theirs,
+// not this person's, once the code is typed.
 function askPage(ask, q, wrong = null) {
-  const { name, company } = PLATFORMS[ask.platform];
+  const { name } = PLATFORMS[ask.platform];
   const kept = ['response_type', 'client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource']
     .filter((k) => typeof q[k] === 'string')
     .map((k) => `<input type="hidden" name="${k}" value="${esc(q[k])}">`).join('');
@@ -253,8 +255,8 @@ ${wrong ? `<p class="wrong" role="alert">${esc(wrong)}</p>` : ''}
 <input name="code" aria-label="Code from Sprinkles" placeholder="ABC123" maxlength="7" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus>
 <button class="main" name="answer" value="allow">Allow</button>
 <button name="answer" value="cancel" formnovalidate>Cancel</button></form>
-<p>${name} can read your household's categories, savings and charges, with store names. It cannot change anything. What it reads goes to ${company}.</p>
-<p>Continue only if you opened this page from your own ${name}. You go back to ${esc(new URL(ask.returnTo).hostname)}.</p>`);
+<p>${name} can read your categories, savings and charges. It cannot change anything.</p>
+<p>Continue only if you opened this page from your own ${name}.</p>`);
 }
 
 // ---------- Routes ----------
