@@ -14,7 +14,7 @@
 //   put the other auto-tagged charges back where the rules say.
 //
 // Never changed: a charge hand-tagged to some other category ("Only this
-// one"), and closed months.
+// one"), a divided charge, and closed months.
 
 const pool = require('./db');
 const { loadRules, categorize, normalizeMerchantName } = require('./sync/categorize');
@@ -44,7 +44,8 @@ async function retagTransaction(txnId, budgetId, options = {}) {
     await client.query('BEGIN');
 
     const txnRes = await client.query(
-      `SELECT id, merchant_entity_id, merchant_name
+      `SELECT id, merchant_entity_id, merchant_name,
+              (part_of_id IS NOT NULL OR EXISTS (SELECT 1 FROM transactions x WHERE x.part_of_id = transactions.id)) AS divided
        FROM transactions
        WHERE id = $1 AND removed_at IS NULL
        FOR UPDATE`,
@@ -52,6 +53,7 @@ async function retagTransaction(txnId, budgetId, options = {}) {
     );
     const txn = txnRes.rows[0];
     if (!txn) throw httpError(404, 'Transaction not found');
+    if (txn.divided) throw httpError(409, 'This charge is divided. Change its amounts instead.');
 
     const budgetRes = await client.query('SELECT id, category FROM budgets WHERE id = $1', [budgetId]);
     const budget = budgetRes.rows[0];
@@ -137,6 +139,9 @@ async function retagTransaction(txnId, budgetId, options = {}) {
        WHERE (category_source = 'auto' OR category_id = $4::int)
          AND removed_at IS NULL
          AND id <> $1
+         -- A divided charge was set by hand, part by part (divide.js).
+         AND id NOT IN (SELECT id FROM transactions WHERE part_of_id IS NOT NULL
+                        UNION ALL SELECT part_of_id FROM transactions WHERE part_of_id IS NOT NULL)
          AND counted_on >= date_trunc('month', now() AT TIME ZONE $2::text)::date
          AND counted_on <  (date_trunc('month', now() AT TIME ZONE $2::text) + interval '1 month')::date
          AND ${merchantFilter}`,

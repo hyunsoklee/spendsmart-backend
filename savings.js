@@ -272,7 +272,10 @@ async function useForCharge(transactionId, { targetId = null, amountCents = 0, u
   return inTransaction(dryRun, async (client) => {
     // Holds the charge, so two changes to it cannot cross.
     const { rows: txns } = await client.query(
-      'SELECT id, amount_cents, pending, excluded, removed_at FROM transactions WHERE id = $1 FOR UPDATE',
+      // A divided charge: only what its other parts leave (divide.js).
+      `SELECT t.id, (t.amount_cents - COALESCE((SELECT SUM(x.amount_cents) FROM transactions x WHERE x.part_of_id = t.id), 0))::int AS amount_cents,
+              t.pending, t.excluded, t.removed_at
+       FROM transactions t WHERE t.id = $1 FOR UPDATE`,
       [transactionId]
     );
     const txn = txns[0];

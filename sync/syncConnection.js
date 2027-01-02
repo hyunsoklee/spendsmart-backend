@@ -145,6 +145,17 @@ async function syncConnection(connectionId) {
       else counts.modified += 1;
     }
 
+    // The bank changed a divided charge to no more than its other parts come to:
+    // it is one charge again, unless savings were used on a part.
+    await client.query(
+      `DELETE FROM transactions p
+       USING transactions t
+       WHERE p.part_of_id = t.id AND t.account_id IN (SELECT id FROM accounts WHERE connection_id = $1)
+         AND t.amount_cents <= (SELECT SUM(x.amount_cents) FROM transactions x WHERE x.part_of_id = t.id)
+         AND NOT EXISTS (SELECT 1 FROM savings_lines l JOIN transactions x ON x.id = l.transaction_id WHERE x.part_of_id = t.id)`,
+      [conn.id]
+    );
+
     // 4. Soft-delete removed charges (including pending ones that posted).
     for (const providerTxnId of removed) {
       const res = await client.query(

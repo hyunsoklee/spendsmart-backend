@@ -206,7 +206,55 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
      ORDER BY t.happened_on DESC, t.id DESC`,
     [timeZone, monthsBack, budgetId]
   );
-  return rows;
+  return withParts(rows, timeZone, monthsBack);
+}
+
+// Divided charges among rows (divide.js) also say what the whole came to, and
+// every part, the charge's own category first:
+//   whole_cents, parts: [{ id, budget_id, category, amount_cents,
+//                         savings_cents, savings_target_name }]
+async function withParts(rows, timeZone, monthsBack) {
+  const { rows: parts } = await pool.query(
+    `${MONTH_CTE},
+     plan AS (
+       SELECT id, category, is_system FROM budgets WHERE $2::int = 0
+       UNION ALL
+       SELECT f.budget_id, f.category, f.is_system
+       FROM month m CROSS JOIN LATERAL budgets_for_month(m.start_date) f
+       WHERE $2::int <> 0
+     ),
+     wholes AS (
+       SELECT DISTINCT part_of_id AS id FROM transactions
+       WHERE part_of_id IS NOT NULL AND (id = ANY($3::int[]) OR part_of_id = ANY($3::int[]))
+     )
+     SELECT w.id AS whole_id, t.id, t.amount_cents, b.id AS budget_id, b.category,
+            COALESCE(-l.amount_cents, 0)::int AS savings_cents, st.name AS savings_target_name
+     FROM wholes w
+     JOIN transactions x ON x.id = w.id OR x.part_of_id = w.id
+     JOIN charges t ON t.id = x.id
+     LEFT JOIN savings_lines l ON l.transaction_id = t.id AND l.kind = 'charge'
+     LEFT JOIN savings_targets st ON st.id = l.target_id
+     LEFT JOIN LATERAL (
+       -- Other holds what the month had no category for, as above.
+       SELECT p.id, p.category FROM plan p WHERE p.id = t.then_category_id OR p.is_system
+       ORDER BY (p.id = t.then_category_id) DESC LIMIT 1
+     ) b ON true
+     ORDER BY w.id, x.part_of_id NULLS FIRST, x.id`,
+    [timeZone, monthsBack, rows.map((r) => r.id)]
+  );
+  if (parts.length === 0) return rows;
+  const byWhole = new Map();
+  const wholeOf = new Map();
+  for (const { whole_id: whole, ...part } of parts) {
+    if (!byWhole.has(whole)) byWhole.set(whole, []);
+    byWhole.get(whole).push(part);
+    wholeOf.set(part.id, whole);
+  }
+  return rows.map((r) => {
+    if (!wholeOf.has(r.id)) return r;
+    const all = byWhole.get(wholeOf.get(r.id));
+    return { ...r, whole_cents: all.reduce((sum, p) => sum + p.amount_cents, 0), parts: all };
+  });
 }
 
 // Which months home can show, with the names to display: this month, last

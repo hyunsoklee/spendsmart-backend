@@ -72,7 +72,7 @@ async function removalPreview(userId, accountId) {
     [accountId]
   );
   const { rows: held } = await pool.query(
-    'SELECT COUNT(*)::int AS n FROM transactions WHERE account_id = $1 AND removed_at IS NULL',
+    'SELECT COUNT(*)::int AS n FROM transactions WHERE account_id = $1 AND removed_at IS NULL AND part_of_id IS NULL',
     [accountId]
   );
   // The months those savings were used in, by name, for the sheet's note.
@@ -171,7 +171,7 @@ async function countPersonsCharges(db, userId) {
     `SELECT COUNT(*)::int AS n FROM transactions t
      JOIN accounts a ON a.id = t.account_id
      JOIN connections c ON c.id = a.connection_id
-     WHERE c.user_id = $1 AND t.removed_at IS NULL`,
+     WHERE c.user_id = $1 AND t.removed_at IS NULL AND t.part_of_id IS NULL`,
     [userId]
   );
   return rows[0].n;

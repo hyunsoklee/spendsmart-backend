@@ -35,7 +35,7 @@ async function getLinkStatus() {
   const charges = await pool.query(
     `SELECT a.connection_id, COUNT(*) AS count
      FROM transactions t JOIN accounts a ON a.id = t.account_id
-     WHERE t.removed_at IS NULL
+     WHERE t.removed_at IS NULL AND t.part_of_id IS NULL
      GROUP BY a.connection_id`
   );
 

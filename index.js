@@ -55,6 +55,7 @@ async function closeFirst(req, res, next) {
   next();
 }
 const { retagTransaction } = require('./retag');
+const { divideCharge } = require('./divide');
 const { setTransactionSplit, listUsers } = require('./split');
 const { getSetup, saveSetup } = require('./setup');
 
@@ -172,6 +173,18 @@ app.post('/api/transactions/:id/category', async (req, res) => {
       return res.status(error.status).json({ error: error.message });
     }
     logProblem('POST /api/transactions/:id/category failed', error);
+    res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Route 3c2: Divide a charge between categories (divide.js). parts: every part
+// except the charge's own category; an empty list makes it one charge again.
+app.post('/api/transactions/:id/divide', async (req, res) => {
+  try {
+    res.json(await divideCharge(Number(req.params.id), (req.body || {}).parts, { userId: req.user ? req.user.id : null }));
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    logProblem('POST /api/transactions/:id/divide failed', error);
     res.status(500).json({ error: 'Database error' });
   }
 });

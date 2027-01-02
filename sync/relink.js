@@ -38,6 +38,7 @@ async function checkRelinked(db, provider, acct, t) {
     `SELECT id, amount_cents FROM transactions
      WHERE account_id = $1
        AND removed_at IS NULL
+       AND part_of_id IS NULL
        AND COALESCE(authorized_date, date) = $2::date
        AND COALESCE(merchant_name, raw_description) IS NOT DISTINCT FROM $3
        AND (relink_match IS NULL OR relink_match = $4)

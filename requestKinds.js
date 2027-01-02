@@ -319,7 +319,7 @@ const KINDS = {
       const { rows: charges } = await pool.query(
         `SELECT COALESCE(merchant_name, raw_description, 'a charge') AS merchant,
                 to_char(date, 'Mon FMDD') AS day, amount_cents
-         FROM transactions WHERE id = $1`,
+         FROM transactions_dated WHERE id = $1`,
         [transactionId]
       );
       const charge = charges[0];
