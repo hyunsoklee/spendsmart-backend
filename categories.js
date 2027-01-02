@@ -565,6 +565,19 @@ async function removeCategory(id, input) {
     // The rules as they will be once this category is gone.
     forgetCategory(rules, id);
 
+    // 0. Past months stay as they were: their charges remember this category
+    // (migration 027). One that remembers an earlier one keeps that.
+    const { rows: past } = await client.query(
+      `UPDATE transactions x SET kept_category_id = $1
+       FROM transactions_dated d
+       WHERE d.id = x.id AND x.category_id = $1 AND x.kept_category_id IS NULL
+         AND d.excluded = false
+         AND d.counted_on < date_trunc('month', now() AT TIME ZONE $2::text)::date
+       RETURNING x.id`,
+      [id, homeTimeZone()]
+    );
+    const inPast = new Set(past.map((r) => r.id));
+
     // 1. Charges placed by hand go to Other, and stay marked as placed by hand.
     const hand = await client.query(
       `UPDATE transactions
@@ -591,6 +604,8 @@ async function removeCategory(id, input) {
         },
         rules
       );
+      // A charge that counted in a past month goes on counting there.
+      if (inPast.has(row.id)) next.excluded = false;
       const key = `${next.categoryId}|${next.excluded}`;
       if (!groups.has(key)) {
         groups.set(key, { categoryId: next.categoryId, excluded: next.excluded, ids: [] });

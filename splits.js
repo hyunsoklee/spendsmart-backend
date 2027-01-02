@@ -174,7 +174,7 @@ async function setShares(budgetId, { shares, remove = false, dryRun = false } = 
   }
 }
 
-// The month to read: this month (0) or last month (1), at home.
+// The month to read: this month (0), last month (1), or one before, at home.
 async function monthStart(db, monthsBack) {
   const { rows } = await db.query(
     `SELECT to_char((current_budget_month() - make_interval(months => $1::int))::date, 'YYYY-MM-DD') AS m`,
@@ -211,12 +211,17 @@ async function getCategorySplit(budgetId, monthsBack = 0, db = pool) {
   const { rows: spent } = await db.query(
     `SELECT c.split_user_id,
             COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS cents
-     FROM transactions_dated c
+     FROM transactions_then c
      LEFT JOIN savings_lines l ON l.transaction_id = c.id AND l.kind = 'charge'
-     WHERE c.category_id = $1 AND c.excluded = false AND c.removed_at IS NULL
+     WHERE (c.then_category_id = $1
+            -- A past month's Other also holds what it had no category for (spending.js).
+            OR ($3::int <> 0 AND c.then_category_id IS NOT NULL
+                AND $1 IN (SELECT budget_id FROM budgets_for_month($2::date) WHERE is_system)
+                AND c.then_category_id NOT IN (SELECT budget_id FROM budgets_for_month($2::date))))
+       AND c.excluded = false AND c.removed_at IS NULL
        AND c.counted_on >= $2::date AND c.counted_on < ($2::date + interval '1 month')
      GROUP BY c.split_user_id`,
-    [budgetId, month]
+    [budgetId, month, monthsBack]
   );
   const ids = new Set(people.map((p) => p.id));
   const spentOf = (id) => spent.filter((s) => s.split_user_id === id).reduce((sum, s) => sum + s.cents, 0);

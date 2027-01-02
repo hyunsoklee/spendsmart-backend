@@ -102,11 +102,12 @@ async function monthTotals(db, month) {
     `WITH plan AS (SELECT budget_id, budget FROM budgets_for_month($1::date))
      SELECT (SELECT COALESCE(SUM(budget), 0) * 100 FROM plan)::int AS budget_cents,
             (SELECT COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)
-               FROM transactions_dated c
+               FROM transactions_then c
                LEFT JOIN savings_lines l ON l.transaction_id = c.id AND l.kind = 'charge'
               WHERE c.excluded = false
                 AND c.removed_at IS NULL
-                AND c.category_id IN (SELECT budget_id FROM plan)
+                -- Also in a category made since: it counts in Other (spending.js).
+                AND c.then_category_id IS NOT NULL
                 AND c.counted_on >= $1::date
                 AND c.counted_on < ($1::date + interval '1 month'))::int AS spent_cents,
             (COALESCE(planned_savings_for_month($1::date), 0) * 100)::int AS planned_cents`,
@@ -279,15 +280,17 @@ async function getSheet(userId) {
   // household. Every one that qualifies, biggest gap first. Only categories
   // still in use, since tapping one opens its budget for the new month.
   const { rows: cats } = await pool.query(
-    `WITH plan AS (SELECT budget_id, category, icon, budget FROM budgets_for_month($1::date))
+    `WITH plan AS (SELECT budget_id, category, icon, budget, is_system FROM budgets_for_month($1::date))
      SELECT p.budget_id AS id, p.category, p.icon,
             (p.budget * 100)::int AS budget_cents,
             COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS spent_cents,
             (b.id IS NOT NULL) AS in_use
      FROM plan p
      LEFT JOIN budgets b ON b.id = p.budget_id
-     LEFT JOIN transactions_dated c
-       ON c.category_id = p.budget_id AND c.excluded = false AND c.removed_at IS NULL
+     LEFT JOIN transactions_then c
+       ON (c.then_category_id = p.budget_id
+           OR (p.is_system AND c.then_category_id IS NOT NULL AND c.then_category_id NOT IN (SELECT budget_id FROM plan)))
+      AND c.excluded = false AND c.removed_at IS NULL
       AND c.counted_on >= $1::date AND c.counted_on < ($1::date + interval '1 month')
      LEFT JOIN savings_lines l ON l.transaction_id = c.id AND l.kind = 'charge'
      GROUP BY p.budget_id, p.category, p.icon, p.budget, b.id`,

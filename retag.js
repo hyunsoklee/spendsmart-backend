@@ -60,7 +60,7 @@ async function retagTransaction(txnId, budgetId, options = {}) {
     // 1. Tag this charge by hand. Syncs will never change it again.
     await client.query(
       `UPDATE transactions
-       SET category_id = $1, category_source = 'user', placed_by = $3, excluded = false, updated_at = now()
+       SET category_id = $1, category_source = 'user', placed_by = $3, excluded = false, kept_category_id = NULL, updated_at = now()
        WHERE id = $2`,
       [budgetId, txnId, userId]
     );

@@ -120,7 +120,7 @@ app.get('/api/savings/months', closeFirst, async (req, res) => {
   }
 });
 
-// Route 3a: Which months home can show: this month, and last month once it has budgets.
+// Route 3a: Which months home can show: this month and up to twelve before it.
 app.get('/api/months', closeFirst, async (req, res) => {
   try {
     res.json(await getMonths());
@@ -130,7 +130,7 @@ app.get('/api/months', closeFirst, async (req, res) => {
   }
 });
 
-// Route 3b: A month's charges for one budget category, newest first (?month=last for last month)
+// Route 3b: A month's charges for one budget category, newest first (?month=last, or ?month=2026-11)
 app.get('/api/budgets/:id/transactions', async (req, res) => {
   const budgetId = parseInt(req.params.id, 10);
   if (Number.isNaN(budgetId)) {

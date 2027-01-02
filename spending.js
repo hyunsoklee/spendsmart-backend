@@ -7,9 +7,10 @@
 // A charge belongs to the month it happened (happened_on, defined once in the
 // transactions_dated view, migration 010), not the month it posted.
 //
-// Two months can be viewed: this month (monthsBack 0) and last month
-// (monthsBack 1). Last month is judged against its own copy of the budgets
-// (month_budgets, migration 011), not today's.
+// This month and the twelve before it can be viewed: this month (monthsBack 0),
+// last month (1), and so on, back to the household's first month with budgets. A past
+// month is judged against its own copy of the budgets (month_budgets,
+// migration 011), not today's. Months before last month are for looking only.
 
 const pool = require('./db');
 
@@ -37,17 +38,26 @@ async function refreshHomeTimeZone() {
 refreshHomeTimeZone();
 setInterval(refreshHomeTimeZone, 10 * 60 * 1000).unref();
 
-// Which month a request asks for: 0 = this month, 1 = last month.
-// Returns null for anything else, so a route can refuse it.
+// How many months can be viewed, this one included: a year back, and so the
+// same month last year.
+const MONTHS_SHOWN = 13;
+
+// Which month a request asks for: 0 = this month, 1 = last month, and so on.
+// A month by name is 'YYYY-MM'. Returns null for anything else, so a route can
+// refuse it.
 function monthsBackFrom(value) {
   if (value === undefined || value === 'current') return 0;
   if (value === 'last') return 1;
-  return null;
+  if (typeof value !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return null;
+  const count = (key) => Number(key.slice(0, 4)) * 12 + Number(key.slice(5));
+  const back = count(currentMonthKey()) - count(value);
+  return back >= 0 && back < MONTHS_SHOWN ? back : null;
 }
 
 // Shared definitions. $1 is the timezone, $2 is monthsBack.
 // month:   the chosen month's first day, and the next month's first day.
-// charges: every charge that counts, with the day it happened.
+// charges: every charge that counts, with the day it happened and the
+//          category it counted in then (then_category_id, migration 027).
 const MONTH_CTE = `
   WITH month AS (
     SELECT s.start_date, (s.start_date + interval '1 month')::date AS end_date
@@ -56,7 +66,7 @@ const MONTH_CTE = `
   ),
   charges AS (
     SELECT *
-    FROM transactions_dated
+    FROM transactions_then
     WHERE excluded = false            -- card payments and transfers don't count
       AND removed_at IS NULL          -- retracted charges don't count
   )`;
@@ -94,12 +104,17 @@ async function getBudgetsWithSpent(timeZone = homeTimeZone(), monthsBack = 0) {
        WHERE $2::int <> 0
      )
      SELECT b.id, b.category, b.budget, b.is_system, b.icon,
+            -- Removed since that month: shown there, but nothing can be moved to it.
+            NOT EXISTS (SELECT 1 FROM budgets now_ WHERE now_.id = b.id) AS gone,
             -- A savings line is negative, so adding it takes off what savings covered.
             COALESCE(SUM(c.amount_cents + COALESCE(l.amount_cents, 0)), 0)::int AS spent_cents
      FROM plan b
      CROSS JOIN month m
      LEFT JOIN charges c
-       ON c.category_id = b.id
+       -- A category added since then is not in a past month: its charges there
+       -- count in Other, so the month's total never changes.
+       ON (c.then_category_id = b.id
+           OR (b.is_system AND c.then_category_id IS NOT NULL AND c.then_category_id NOT IN (SELECT id FROM plan)))
       AND c.counted_on >= m.start_date
       AND c.counted_on <  m.end_date
      LEFT JOIN savings_lines l
@@ -181,7 +196,11 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
      LEFT JOIN users u ON u.id = t.split_user_id
      LEFT JOIN savings_lines l ON l.transaction_id = t.id AND l.kind = 'charge'
      LEFT JOIN savings_targets st ON st.id = l.target_id
-     WHERE t.category_id = $3
+     WHERE (t.then_category_id = $3
+            -- As in getBudgetsWithSpent: Other holds what the month had no category for.
+            OR ($2::int <> 0 AND t.then_category_id IS NOT NULL
+                AND $3 IN (SELECT budget_id FROM budgets_for_month(m.start_date) WHERE is_system)
+                AND t.then_category_id NOT IN (SELECT budget_id FROM budgets_for_month(m.start_date))))
        AND t.counted_on >= m.start_date
        AND t.counted_on <  m.end_date
      ORDER BY t.happened_on DESC, t.id DESC`,
@@ -190,8 +209,9 @@ async function getCategoryTransactions(budgetId, timeZone = homeTimeZone(), mont
   return rows;
 }
 
-// Which months home can show, with the names to display.
-// Last month is offered only once it has a copy of its budgets.
+// Which months home can show, with the names to display: this month, last
+// month, and the earlier ones, newest first, thirteen in all. They start at the
+// household's first month with budgets.
 // closes: shown from the 1st to the 3rd, while last month is still closing.
 async function getMonths(timeZone = homeTimeZone()) {
   const { rows } = await pool.query(
@@ -202,18 +222,25 @@ async function getMonths(timeZone = homeTimeZone()) {
      )
      SELECT to_char(this_start, 'FMMonth YYYY') AS this_label,
             to_char(last_start, 'FMMonth YYYY') AS last_label,
+            to_char(last_start, 'YYYY-MM') AS last_key,
             to_char(this_start + 2, 'Mon FMDD') AS closes_label,
             today <= 3 AS closing,
-            EXISTS (SELECT 1 FROM month_budgets WHERE month <= m.last_start) AS last_available
+            EXISTS (SELECT 1 FROM month_budgets WHERE month <= m.last_start) AS last_available,
+            (SELECT json_agg(json_build_object(
+                      'key', 'earlier', 'label', to_char(g, 'FMMonth YYYY'), 'month', to_char(g, 'YYYY-MM')) ORDER BY g DESC)
+             FROM generate_series(
+                    GREATEST((SELECT COALESCE(MIN(month), 'infinity') FROM month_budgets), (this_start - make_interval(months => $2::int - 1))::date)::timestamp,
+                    (this_start - interval '2 months'), interval '1 month') g) AS earlier
      FROM m`,
-    [timeZone]
+    [timeZone, MONTHS_SHOWN]
   );
   const r = rows[0];
   return {
     current: { key: 'current', label: r.this_label, month: currentMonthKey(timeZone) },
     last: r.last_available
-      ? { key: 'last', label: r.last_label, closes: r.closing ? r.closes_label : null }
+      ? { key: 'last', label: r.last_label, month: r.last_key, closes: r.closing ? r.closes_label : null }
       : null,
+    earlier: r.earlier || [],
   };
 }
 

@@ -67,18 +67,20 @@ async function syncConnection(connectionId) {
       let categorySource = 'auto';
       let splitUserId = acct.default_split_user_id;
       let placedBy = null;
+      let keptCategoryId = null;
       let pendingOfId = null;
 
       // Pending -> posted: inherit any edits made to the pending version.
       if (t.pendingOfProviderTxnId) {
         const prev = await client.query(
-          `SELECT id, category_id, category_source, split_user_id, placed_by
+          `SELECT id, category_id, category_source, split_user_id, placed_by, kept_category_id
            FROM transactions WHERE provider = $1 AND provider_txn_id = $2`,
           [adapter.PROVIDER, t.pendingOfProviderTxnId]
         );
         if (prev.rows[0]) {
           pendingOfId = prev.rows[0].id;
           splitUserId = prev.rows[0].split_user_id;
+          keptCategoryId = prev.rows[0].kept_category_id;
           if (prev.rows[0].category_source === 'user') {
             categoryId = prev.rows[0].category_id;
             categorySource = 'user';
@@ -100,8 +102,9 @@ async function syncConnection(connectionId) {
            (account_id, provider, provider_txn_id, amount_cents, currency, date,
             authorized_date, merchant_name, raw_description, provider_category,
             account_owner_raw, category_id, category_source, pending, pending_of_id,
-            split_user_id, excluded, merchant_entity_id, provider_category_primary, placed_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+            split_user_id, excluded, merchant_entity_id, provider_category_primary, placed_by,
+            kept_category_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
          ON CONFLICT (provider, provider_txn_id) DO UPDATE SET
            amount_cents              = EXCLUDED.amount_cents,
            date                      = EXCLUDED.date,
@@ -128,7 +131,7 @@ async function syncConnection(connectionId) {
           t.authorizedDate, t.merchantName, t.rawDescription,
           t.categoryDetailed || t.categoryPrimary, t.accountOwnerRaw,
           categoryId, categorySource, t.pending, pendingOfId, splitUserId, excluded,
-          t.merchantEntityId, t.categoryPrimary, placedBy,
+          t.merchantEntityId, t.categoryPrimary, placedBy, keptCategoryId,
         ]
       );
       // Same merchant, same removal day, different amount: marked for a look.
