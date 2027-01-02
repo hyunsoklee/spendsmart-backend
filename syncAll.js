@@ -88,4 +88,4 @@ async function refreshFromBanks(ifOlderThanMinutes) {
   return { fetched: true, banks: after.banks, failed, lastSyncedAt: after.lastSyncedAt };
 }
 
-module.exports = { refreshFromBanks };
+module.exports = { refreshFromBanks, getFreshness };
