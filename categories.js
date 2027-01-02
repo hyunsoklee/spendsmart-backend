@@ -1,9 +1,9 @@
 // categories.js
 // Creating a category of your own.
 //
-// A new category is: a name, an icon, a monthly budget, and optionally the
-// kinds of charge that should file themselves there. Everything happens in
-// one database transaction, so it either all happens or none of it does.
+// A new category is: a name, a monthly budget, and optionally the kinds of
+// charge that should file themselves there. Everything happens in one
+// database transaction, so it either all happens or none of it does.
 //
 // What never changes: charges placed by hand, charges decided by a
 // remembered merchant, and earlier months.
@@ -16,13 +16,6 @@ const { suggestBudget, isAmount } = require('./setup');
 
 const NAME_MAX = 20;
 const MAX_KINDS = 40;
-
-// Icons a new category can choose. Each comes with its own color in the app,
-// so an icon can belong to only one category at a time.
-const NEW_ICONS = [
-  'smile', 'heart', 'paw', 'cup', 'gift', 'home',
-  'book', 'dumbbell', 'repeat', 'scissors', 'star', 'phone', 'medical'
-];
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -103,8 +96,7 @@ async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
   };
 }
 
-// input: { name, icon, kinds, budget, takenFromId, sourceBecomes, takenFromMany, dryRun }
-//   icon          optional: without one, a free one is chosen
+// input: { name, kinds, budget, takenFromId, sourceBecomes, takenFromMany, dryRun }
 //   takenFromId   the category the budget is taken from, or null for nowhere
 //                 (raises spend + save)
 //   sourceBecomes what that category keeps (default: its budget minus the new
@@ -115,7 +107,6 @@ async function suggestForKinds(kindCodes, timeZone = homeTimeZone()) {
 async function createCategory(input, timeZone = homeTimeZone()) {
   const {
     name: rawName,
-    icon: askedIcon = null,
     kinds: kindCodes,
     budget,
     takenFromId = null,
@@ -128,7 +119,6 @@ async function createCategory(input, timeZone = homeTimeZone()) {
   if (!name || name.length > NAME_MAX) {
     throw httpError(400, `name must be 1 to ${NAME_MAX} characters`);
   }
-  if (askedIcon !== null && !NEW_ICONS.includes(askedIcon)) throw httpError(400, 'Unknown icon');
   if (!isAmount(budget)) throw httpError(400, 'budget must be a whole number of dollars');
   if (takenFromId !== null && !Number.isInteger(takenFromId)) {
     throw httpError(400, 'takenFromId must be a category id or null');
@@ -161,16 +151,10 @@ async function createCategory(input, timeZone = homeTimeZone()) {
     // One category change at a time.
     await client.query('LOCK TABLE budgets IN SHARE ROW EXCLUSIVE MODE');
 
-    const { rows: existing } = await client.query('SELECT id, category, icon, budget FROM budgets');
+    const { rows: existing } = await client.query('SELECT id, category, budget FROM budgets');
     if (existing.some((b) => cleanName(b.category).toLowerCase() === name.toLowerCase())) {
       throw httpError(409, 'A category with that name already exists');
     }
-    if (askedIcon !== null && existing.some((b) => b.icon === askedIcon)) {
-      throw httpError(409, 'That icon is already in use');
-    }
-    // The new look shows no icons and asks for none: any free one, for the app
-    // before it, and once all are taken the first one again.
-    const icon = askedIcon ?? NEW_ICONS.find((x) => !existing.some((b) => b.icon === x)) ?? NEW_ICONS[0];
 
     let takenFrom = null;
     if (takenFromId !== null) {
@@ -202,10 +186,10 @@ async function createCategory(input, timeZone = homeTimeZone()) {
       `SELECT setval(pg_get_serial_sequence('budgets', 'id'), (SELECT MAX(id) FROM budgets))`
     );
     const created = await client.query(
-      `INSERT INTO budgets (category, budget, spent, is_system, icon)
-       VALUES ($1, $2, 0, false, $3)
+      `INSERT INTO budgets (category, budget, spent, is_system)
+       VALUES ($1, $2, 0, false)
        RETURNING id`,
-      [name, budget, icon]
+      [name, budget]
     );
     const newId = created.rows[0].id;
 
@@ -275,7 +259,6 @@ async function createCategory(input, timeZone = homeTimeZone()) {
     return {
       id: newId,
       category: name,
-      icon,
       budget,
       kinds: chosen.map((k) => k.kind),
       moved,
@@ -291,56 +274,35 @@ async function createCategory(input, timeZone = homeTimeZone()) {
   }
 }
 
-// Icons any category except Other may switch to, if no other category has it.
-const CHOOSABLE_ICONS = [
-  'groceries', 'dining', 'shopping', 'entertainment', 'travel', 'transportation',
-  ...NEW_ICONS,
-];
-
-// Rename a category, change its icon, or both.
+// Rename a category.
 // Charges and rules follow the category by its number, so nothing else moves.
-// input: { name, icon, dryRun }
+// input: { name, dryRun }
 async function updateCategory(id, input) {
-  const { name: rawName, icon, dryRun = false } = input || {};
+  const { name: rawName, dryRun = false } = input || {};
   if (!Number.isInteger(id)) throw httpError(400, 'Unknown category');
-  if (rawName === undefined && icon === undefined) throw httpError(400, 'Nothing to change');
+  if (rawName === undefined) throw httpError(400, 'Nothing to change');
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query('LOCK TABLE budgets IN SHARE ROW EXCLUSIVE MODE');
 
-    const { rows: all } = await client.query('SELECT id, category, icon, is_system FROM budgets');
+    const { rows: all } = await client.query('SELECT id, category FROM budgets');
     const current = all.find((b) => b.id === id);
     if (!current) throw httpError(404, 'Category not found');
     const others = all.filter((b) => b.id !== id);
 
-    let name = current.category;
-    if (rawName !== undefined) {
-      name = cleanName(rawName);
-      if (!name || name.length > NAME_MAX) {
-        throw httpError(400, `name must be 1 to ${NAME_MAX} characters`);
-      }
-      if (others.some((b) => cleanName(b.category).toLowerCase() === name.toLowerCase())) {
-        throw httpError(409, 'A category with that name already exists');
-      }
+    const name = cleanName(rawName);
+    if (!name || name.length > NAME_MAX) {
+      throw httpError(400, `name must be 1 to ${NAME_MAX} characters`);
+    }
+    if (others.some((b) => cleanName(b.category).toLowerCase() === name.toLowerCase())) {
+      throw httpError(409, 'A category with that name already exists');
     }
 
-    let nextIcon = current.icon;
-    if (icon !== undefined && icon !== current.icon) {
-      if (current.is_system) throw httpError(400, 'This category keeps its icon');
-      if (!CHOOSABLE_ICONS.includes(icon)) throw httpError(400, 'Unknown icon');
-      if (others.some((b) => b.icon === icon)) throw httpError(409, 'That icon is already in use');
-      nextIcon = icon;
-    }
-
-    await client.query('UPDATE budgets SET category = $1, icon = $2 WHERE id = $3', [
-      name,
-      nextIcon,
-      id,
-    ]);
+    await client.query('UPDATE budgets SET category = $1 WHERE id = $2', [name, id]);
     await client.query(dryRun ? 'ROLLBACK' : 'COMMIT');
-    return { id, category: name, icon: nextIcon, dryRun };
+    return { id, category: name, dryRun };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -869,6 +831,4 @@ module.exports = {
   saveCategoryOrder,
   listCategoryKinds,
   setCategoryKinds,
-  NEW_ICONS,
-  CHOOSABLE_ICONS,
 };

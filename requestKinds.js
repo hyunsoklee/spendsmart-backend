@@ -171,7 +171,7 @@ const KINDS = {
   },
 
   // A new category, its kinds and its budget, all as one request.
-  // payload: { name, icon, kinds, budget, takenFromId, sourceBecomes, takenFromMany }
+  // payload: { name, kinds, budget, takenFromId, sourceBecomes, takenFromMany }
   new_category: {
     async check(input) {
       const r = await categories.createCategory({ ...input, dryRun: true });

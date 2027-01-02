@@ -362,7 +362,6 @@ app.post('/api/categories/suggest', async (req, res) => {
 app.post('/api/categories', monthGuard, planRoute('POST /api/categories', 'new_category',
   (req, b) => ({
     name: b.name,
-    icon: b.icon,
     kinds: b.kinds,
     budget: b.budget,
     takenFromId: b.takenFromId === undefined ? null : b.takenFromId,
@@ -517,8 +516,7 @@ app.post('/api/close/:month/confirm',
 app.post('/api/close/:month/seen',
   savingsRoute('POST /api/close/:month/seen', (req) => monthClose.markSeen(req.params.month, asker(req))));
 
-// The tier: step 0 to 6 and months to the next (the app before the new look),
-// the sprinkles of the new look, and which praise Savings shows.
+// The sprinkles, and which praise Savings shows (tier.js).
 app.get('/api/tier', closeFirst, savingsRoute('GET /api/tier', () => tiers.getTier()));
 
 // Requests waiting for an OK (requests.js)
