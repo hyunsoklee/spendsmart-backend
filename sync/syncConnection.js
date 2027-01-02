@@ -6,6 +6,7 @@ const pool = require('../db');
 const { loadRules, categorize } = require('./categorize');
 const { decryptToken } = require('../tokenCrypto');
 const { checkRelinked } = require('./relink');
+const { countRefunds } = require('../refunds');
 
 // One adapter per provider. Teller or SimpleFIN would be added here.
 const adapters = {
@@ -190,6 +191,9 @@ async function fetchConnection(connectionId) {
       );
       counts.removed += res.rowCount;
     }
+
+    // Refunds the bank labels like a card payment: the certain ones count.
+    counts.refunds = await countRefunds(client, conn.id, rules.otherId);
 
     // 5. Advance the cursor only once everything above succeeded.
     await client.query(
