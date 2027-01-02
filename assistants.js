@@ -20,12 +20,18 @@ const exact = (...urls) => (url) => urls.includes(url);
 // in, each one the company's own. That is what ties an OK to one company.
 // site and where: where its settings have "add your own", told to the person
 // connecting it. These change from time to time.
+// open: a link that opens its form with Sprinkles filled in, if it takes one
+// (claude.com/docs/connectors/building/directory-vs-custom). It also works on
+// the phone, so the app then shows a button instead of the address.
 const PLATFORMS = {
   claude: {
     name: 'Claude',
     company: 'Anthropic',
     site: 'claude.ai',
     where: 'Plugins, Add, then Add custom connector',
+    open: (address) =>
+      'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Sprinkles&connectorUrl=' +
+      encodeURIComponent(address),
     returnsTo: exact('https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'),
   },
   chatgpt: {
@@ -91,6 +97,7 @@ async function list(address) {
       company: p.company,
       site: p.site,
       where: p.where,
+      open: p.open ? p.open(address) : null,
       agreed: agreed.has(key),
       askedBy: agreed.get(key) ?? null,
       people: agreed.has(key)
